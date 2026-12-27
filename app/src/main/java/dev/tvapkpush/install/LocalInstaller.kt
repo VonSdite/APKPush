@@ -29,15 +29,22 @@ internal object LocalInstaller {
             installer.openSession(id).use { session ->
                 apk.files.forEachIndexed { index, file ->
                     control.check()
-                    session.openWrite(if (index == 0) "base.apk" else "split-$index.apk", 0, file.length()).use { output ->
-                        file.inputStream().use { input ->
+                    val source = if (index == 0) apk.source else null
+                    val length = if (source != null) apk.size else file.length()
+                    session.openWrite(if (index == 0) "base.apk" else "split-$index.apk", 0, length).use { output ->
+                        (source?.openStream() ?: file.inputStream()).use { input ->
                             val buffer = ByteArray(128 * 1024)
+                            var copied = 0L
                             while (true) {
                                 control.check()
                                 val count = input.read(buffer)
                                 if (count < 0) break
+                                copied += count
+                                if (copied > length) throw PushFailure("APK_CHANGED", "安装包已变化，请重新选择")
                                 output.write(buffer, 0, count)
                             }
+                            if (copied != length) throw PushFailure("APK_CHANGED", "安装包不完整，请重新选择")
+                            source?.checkUnchanged()
                         }
                         session.fsync(output)
                     }

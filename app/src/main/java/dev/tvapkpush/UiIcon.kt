@@ -8,7 +8,8 @@ import android.graphics.PixelFormat
 import android.graphics.drawable.Drawable
 
 class UiIcon(private val kind: Kind, color: Int) : Drawable() {
-    enum class Kind { DEVICES, FILE, CHEVRON, MORE, INFO, CHECK, CIRCLE, HELP, RETRY, PUSH, APPS, SEARCH, DOWNLOAD, CLOSE, PLUS }
+    enum class Kind { DEVICES, FILE, CHEVRON, MORE, INFO, CHECK, CIRCLE, HELP, RETRY, PUSH, APPS, SEARCH, DOWNLOAD, CLOSE, PLUS,
+        TOOLS, CAMERA, PROCESS, FOLDER, LOGS, TERMINAL, POWER }
 
     private val pen = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         this.color = color
@@ -19,6 +20,43 @@ class UiIcon(private val kind: Kind, color: Int) : Drawable() {
     }
     private val path = Path().apply {
         when (kind) {
+            Kind.TOOLS -> {
+                addRoundRect(2f, 7f, 22f, 20f, 2f, 2f, Path.Direction.CW)
+                moveTo(8f, 7f); lineTo(8f, 4f); lineTo(16f, 4f); lineTo(16f, 7f)
+                moveTo(2f, 12f); lineTo(22f, 12f)
+                moveTo(8f, 11f); lineTo(8f, 14f); moveTo(16f, 11f); lineTo(16f, 14f)
+            }
+            Kind.CAMERA -> {
+                moveTo(2f, 9f); lineTo(2f, 6f); quadTo(2f, 3f, 5f, 3f); lineTo(9f, 3f)
+                moveTo(15f, 3f); lineTo(19f, 3f); quadTo(22f, 3f, 22f, 6f); lineTo(22f, 9f)
+                moveTo(2f, 15f); lineTo(2f, 18f); quadTo(2f, 21f, 5f, 21f); lineTo(9f, 21f)
+                moveTo(15f, 21f); lineTo(19f, 21f); quadTo(22f, 21f, 22f, 18f); lineTo(22f, 15f)
+                addCircle(12f, 12f, 4f, Path.Direction.CW)
+            }
+            Kind.PROCESS -> {
+                moveTo(2f, 12f); lineTo(6f, 12f); lineTo(9f, 4f); lineTo(14f, 20f)
+                lineTo(17f, 12f); lineTo(22f, 12f)
+            }
+            Kind.FOLDER -> {
+                moveTo(2f, 7f); quadTo(2f, 4f, 5f, 4f); lineTo(9f, 4f); lineTo(12f, 7f)
+                lineTo(20f, 7f); quadTo(22f, 7f, 22f, 9f); lineTo(22f, 18f)
+                quadTo(22f, 20f, 20f, 20f); lineTo(4f, 20f); quadTo(2f, 20f, 2f, 18f); close()
+                moveTo(2f, 10f); lineTo(22f, 10f)
+            }
+            Kind.LOGS -> {
+                for (y in listOf(5f, 12f, 19f)) {
+                    moveTo(3f, y); lineTo(4f, y); moveTo(9f, y); lineTo(21f, y)
+                }
+            }
+            Kind.TERMINAL -> {
+                addRoundRect(2f, 4f, 22f, 20f, 3f, 3f, Path.Direction.CW)
+                moveTo(6f, 9f); lineTo(9f, 12f); lineTo(6f, 15f)
+                moveTo(13f, 15f); lineTo(18f, 15f)
+            }
+            Kind.POWER -> {
+                addArc(3f, 3f, 21f, 21f, -55f, 290f)
+                moveTo(12f, 2f); lineTo(12f, 11f)
+            }
             Kind.DEVICES -> {
                 moveTo(12f, 17.5f); lineTo(4f, 17.5f); quadTo(2f, 17.5f, 2f, 15.5f)
                 lineTo(2f, 5.5f); quadTo(2f, 3.5f, 4f, 3.5f); lineTo(19f, 3.5f)

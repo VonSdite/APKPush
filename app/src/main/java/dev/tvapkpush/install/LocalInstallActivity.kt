@@ -23,11 +23,13 @@ import android.widget.ProgressBar
 import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
+import dev.tvapkpush.AppSheet
 import dev.tvapkpush.AppPalette
 import dev.tvapkpush.PushApplication
 import dev.tvapkpush.R
 import dev.tvapkpush.UiIcon
 import dev.tvapkpush.core.JobControl
+import dev.tvapkpush.core.ApkFile
 import java.util.concurrent.Executors
 
 class LocalInstallActivity : Activity() {
@@ -58,7 +60,7 @@ class LocalInstallActivity : Activity() {
         }
         if (savedInstanceState == null && intent.action == RESULT_ACTION) handleResult(intent)
         else if (failure != null) showFailure(failure!!)
-        else if (libraryId.isEmpty()) showFailure("请从已下载列表选择安装包。")
+        else if (libraryId.isEmpty() && selectedApk() == null) showFailure("安装包选择已失效，请重新选择文件。")
     }
 
     override fun onResume() {
@@ -102,7 +104,18 @@ class LocalInstallActivity : Activity() {
         super.onDestroy()
     }
 
+    private fun selectedApk(): ApkFile? {
+        val push = (application as PushApplication).controller
+        return push.state.apk?.takeIf { !push.state.busy && it.libraryId == null &&
+            push.selectionId == intent.getStringExtra("selection") }
+    }
+
     private fun prepare() {
+        val selected = if (libraryId.isEmpty()) selectedApk() else null
+        if (libraryId.isEmpty() && selected == null) {
+            showFailure("安装包选择已失效，请重新选择文件。")
+            return
+        }
         preparing = true
         progress.visibility = View.VISIBLE
         action.visibility = View.GONE
@@ -110,7 +123,10 @@ class LocalInstallActivity : Activity() {
         val context = applicationContext
         val library = (application as PushApplication).downloads
         worker.execute {
-            val result = runCatching { library.withInstallFiles(libraryId, control) { LocalInstaller.stage(context, it, control) } }
+            val result = runCatching {
+                if (selected != null) LocalInstaller.stage(context, selected, control)
+                else library.withInstallFiles(libraryId, control) { LocalInstaller.stage(context, it, control) }
+            }
             runOnUiThread {
                 if (isFinishing || isDestroyed || control.cancelled) {
                     result.getOrNull()?.let(::abandon)
@@ -187,7 +203,7 @@ class LocalInstallActivity : Activity() {
         failure = value
         progress.visibility = View.GONE
         message.text = value
-        action.text = "返回下载库"
+        action.text = "返回"
         action.visibility = View.VISIBLE
         action.setOnClickListener { finish() }
     }
@@ -240,5 +256,29 @@ class LocalInstallActivity : Activity() {
         GradientDrawable().apply { setColor(Color.WHITE); cornerRadius = dp(16).toFloat() })
     private fun dp(value: Int) = (value * resources.displayMetrics.density).toInt()
 
-    companion object { private const val RESULT_ACTION = "dev.tvapkpush.LOCAL_INSTALL_RESULT" }
+    companion object {
+        private const val RESULT_ACTION = "dev.tvapkpush.LOCAL_INSTALL_RESULT"
+
+        internal fun link(activity: Activity, size: Float, action: () -> Unit) = TextView(activity).apply {
+            text = "安装到本机"
+            textSize = size
+            typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+            setTextColor(AppPalette.BLUE)
+            includeFontPadding = false
+            isFocusable = true
+            setOnClickListener { action() }
+        }
+
+        internal fun open(activity: Activity, apk: ApkFile) {
+            val check = LocalDevice.read(activity).check(apk)
+            if (check.blocked) {
+                AppSheet.show(activity, "暂不能安装到本机") { body, _ -> AppSheet.message(body, check.message) }
+                return
+            }
+            val push = (activity.application as PushApplication).controller
+            if (push.state.busy || (apk.libraryId == null && apk !== push.state.apk)) return
+            activity.startActivity(Intent(activity, LocalInstallActivity::class.java)
+                .putExtra("library", apk.libraryId).putExtra("selection", push.selectionId).putExtra("label", apk.label))
+        }
+    }
 }

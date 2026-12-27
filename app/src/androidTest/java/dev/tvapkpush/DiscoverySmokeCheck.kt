@@ -7,6 +7,7 @@ import android.net.nsd.NsdManager
 import android.net.nsd.NsdServiceInfo
 import dev.tvapkpush.adb.AdbPacket
 import dev.tvapkpush.discovery.DeviceDiscovery
+import dev.tvapkpush.discovery.Availability
 import dev.tvapkpush.core.TvDevice
 import java.net.Inet4Address
 import java.net.ServerSocket
@@ -126,7 +127,8 @@ object DiscoverySmokeCheck {
             try {
                 instrumentation.runOnMainSync {
                     discovery = DeviceDiscovery(context, listOf(TvDevice("fixture", "Slow saved device", host, server.localPort))) { state ->
-                        if (state.devices.any { it.host == host && it.port == server.localPort }) detected.countDown()
+                        if (state.devices.any { it.host == host && it.port == server.localPort } &&
+                            state.saved["$host:${server.localPort}"] == Availability.REACHABLE) detected.countDown()
                     }.also { it.start() }
                 }
                 check(detected.await(12, TimeUnit.SECONDS)) { "Saved custom port was not found after timeout retry: attempts=${attempts.get()}" }

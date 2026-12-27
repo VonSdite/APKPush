@@ -6,6 +6,7 @@ import java.io.Closeable
 import java.io.File
 import java.io.IOException
 import java.io.InputStream
+import java.io.OutputStream
 import java.net.InetSocketAddress
 import java.net.Socket
 import java.net.SocketTimeoutException
@@ -98,8 +99,65 @@ class AdbSession(private val signer: AdbSigner) : Closeable {
     fun push(file: File, remotePath: String, sha256: String? = null, progress: (Long) -> Unit) =
         file.inputStream().use { push(it, file.length(), remotePath, sha256, progress) }
 
-    fun push(input: InputStream, expected: Long, remotePath: String, sha256: String? = null, progress: (Long) -> Unit) = limits(Long.MAX_VALUE, 15_000) {
+    fun push(input: InputStream, expected: Long, remotePath: String, sha256: String? = null, progress: (Long) -> Unit) {
         require(Regex("/data/local/tmp/tvapk-[0-9a-f-]{36}(?:-[0-9]{1,3})?\\.apk").matches(remotePath)) { "Invalid remote APK path" }
+        sendFile(input, expected, remotePath, sha256, progress)
+    }
+
+    internal fun screenshot(): ByteArray = limits(30_000, 15_000) {
+        open("exec:screencap -p").use { readLimited(it, 32 * 1024 * 1024) }
+    }
+
+    internal fun logs(receive: (String) -> Unit) = limits(Long.MAX_VALUE, Long.MAX_VALUE) {
+        open("exec:logcat -v threadtime -T 100").use { stream ->
+            val reader = stream.reader(Charsets.UTF_8)
+            val chars = CharArray(8192)
+            while (true) {
+                val count = reader.read(chars)
+                if (count < 0) break
+                receive(String(chars, 0, count))
+            }
+        }
+    }
+
+    internal fun reboot() = limits(10_000, 10_000) {
+        // adbd 接受请求后连接可能立即关闭。
+        open("reboot:")
+        close()
+    }
+
+    internal fun listFiles(folder: String): List<RemoteFile> = limits(30_000, 15_000) {
+        val path = RemoteFiles.path(folder).toByteArray()
+        open("sync:").use { stream ->
+            stream.write(syncHeader("LIST", path.size) + path)
+            RemoteFiles.list(stream).also { stream.write(syncHeader("QUIT", 0)) }
+        }
+    }
+
+    internal fun pullFile(path: String, output: OutputStream, expected: Long, progress: (Long) -> Unit) = limits(Long.MAX_VALUE, 15_000) {
+        val name = RemoteFiles.path(path).toByteArray()
+        open("sync:").use { stream ->
+            stream.write(syncHeader("RECV", name.size) + name)
+            RemoteFiles.receive(stream, output, expected, progress)
+            stream.write(syncHeader("QUIT", 0))
+        }
+    }
+
+    internal fun uploadFile(folder: String, name: String, input: InputStream, expected: Long?, progress: (Long) -> Unit) {
+        val target = RemoteFiles.child(folder, name)
+        val temporary = RemoteFiles.child(folder, ".apkpush-${UUID.randomUUID()}.part")
+        val destination = RemoteFiles.quote(target)
+        val staged = RemoteFiles.quote(temporary)
+        if (shell("test ! -e $destination").exitCode != 0) throw PushFailure("FILE_EXISTS", "目标目录已有同名文件，请换个名称")
+        sendFile(input, expected, temporary, null, progress)
+        val result = shell("mv -n $staged $destination && test ! -e $staged")
+        if (result.exitCode != 0) {
+            shell("rm -f $staged")
+            throw PushFailure("FILE_MOVE", "设备未能保存文件，请检查同名文件和目录权限")
+        }
+    }
+
+    private fun sendFile(input: InputStream, expected: Long?, remotePath: String, sha256: String?, progress: (Long) -> Unit) = limits(Long.MAX_VALUE, 15_000) {
         open("sync:").use { stream ->
             val name = "$remotePath,33206".toByteArray(Charsets.UTF_8)
             stream.write(syncHeader("SEND", name.size) + name)
@@ -110,14 +168,15 @@ class AdbSession(private val signer: AdbSigner) : Closeable {
                 while (true) {
                     val count = input.read(buffer)
                     if (count < 0) break
-                    if (sent + count > expected) throw IOException("APK length changed while uploading")
+                    if (expected != null && sent + count > expected) throw IOException("File length changed while uploading")
+                    if (sent + count > RemoteFiles.LIMIT) throw PushFailure("FILE_SIZE", "文件超过 2 GiB")
                     digest?.update(buffer, 0, count)
                     stream.write(syncHeader("DATA", count) + buffer.copyOf(count))
                     sent += count
                     progress(sent)
                 }
             }
-            if (sent != expected) throw IOException("APK length changed while uploading")
+            if (expected != null && sent != expected) throw IOException("File length changed while uploading")
             if (digest != null && digest.digest().joinToString("") { "%02x".format(it.toInt() and 255) } != sha256) {
                 throw PushFailure("DOWNLOAD_HASH", "安装包已损坏或被修改，请重新下载")
             }

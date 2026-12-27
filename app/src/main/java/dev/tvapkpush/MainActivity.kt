@@ -10,12 +10,11 @@ import android.content.res.Configuration
 import android.graphics.Color
 import android.graphics.Canvas
 import android.graphics.Path
-import android.graphics.Typeface
-import android.graphics.drawable.GradientDrawable
-import android.graphics.drawable.RippleDrawable
 import android.net.Uri
 import android.os.Bundle
 import android.text.InputType
+import android.text.Editable
+import android.text.TextWatcher
 import android.text.TextUtils
 import android.view.Gravity
 import android.view.View
@@ -28,18 +27,23 @@ import dev.tvapkpush.core.Stage
 import dev.tvapkpush.core.TvDevice
 import dev.tvapkpush.discovery.DeviceDiscovery
 import dev.tvapkpush.discovery.DiscoveredDevice
+import dev.tvapkpush.discovery.DiscoveryState
+import dev.tvapkpush.discovery.Availability
+import dev.tvapkpush.install.LocalDevice
+import dev.tvapkpush.install.LocalInstallActivity
 import java.util.Locale
 import java.util.concurrent.Executors
 
 class MainActivity : Activity() {
+    private val ui = AppUi(this)
     private val controller get() = (application as PushApplication).controller
     private val ink = AppPalette.INK
     private val secondary = AppPalette.SECONDARY
     private val blue = AppPalette.BLUE
     private val pageColor = AppPalette.BACKGROUND
     private val separator = AppPalette.LINE
-    private val green = Color.rgb(36, 138, 61)
-    private val warning = Color.rgb(173, 85, 0)
+    private val green = AppPalette.SUCCESS
+    private val warning = AppPalette.WARNING
 
     private lateinit var deviceRow: LinearLayout
     private lateinit var deviceName: TextView
@@ -53,6 +57,8 @@ class MainActivity : Activity() {
     private lateinit var fileActions: LinearLayout
     private lateinit var replaceApk: Button
     private lateinit var clearApk: Button
+    private lateinit var installHere: TextView
+    private lateinit var localDevice: LocalDevice
     private lateinit var statusCard: LinearLayout
     private lateinit var statusTitle: TextView
     private lateinit var statusMessage: TextView
@@ -67,22 +73,32 @@ class MainActivity : Activity() {
     private lateinit var pushScroll: ScrollView
     private lateinit var pushTab: LinearLayout
     private lateinit var appsTab: LinearLayout
+    private lateinit var toolsTab: LinearLayout
+    private var toolbox: ToolboxPage? = null
+    private var fileDestination: Bundle? = null
     private var playPage: PlayPage? = null
     private var playSavedState: Bundle? = null
-    private var appsSelected = false
+    private enum class Page { PUSH, APPS, TOOLS }
+    private var currentPage = Page.PUSH
     private var started = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         playSavedState = savedInstanceState?.getBundle("play_page")
         buildScreen()
-        showPage(savedInstanceState?.getBoolean("apps_selected") == true)
+        fileDestination = savedInstanceState?.getBundle("tool_destination")
+        showPage(when {
+            savedInstanceState?.getBoolean("tools_selected") == true -> Page.TOOLS
+            savedInstanceState?.getBoolean("apps_selected") == true -> Page.APPS
+            else -> Page.PUSH
+        })
         pushScroll.post { pushScroll.scrollTo(0, savedInstanceState?.getInt("push_scroll") ?: 0) }
         if (savedInstanceState == null) handleIncoming(intent)
     }
 
     override fun onStart() {
         super.onStart()
+        localDevice = LocalDevice.read(this)
         started = true
         controller.listener = ::render
         render(controller.state)
@@ -97,6 +113,7 @@ class MainActivity : Activity() {
         controller.listener = null
         if (!isChangingConfigurations && controller.state.busy) controller.cancel()
         playPage?.stop(isChangingConfigurations)
+        toolbox?.stop()
         if (!isChangingConfigurations) (application as PushApplication).play.leaveForeground()
         window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         super.onStop()
@@ -105,11 +122,14 @@ class MainActivity : Activity() {
     override fun onDestroy() {
         iconWorker.shutdownNow()
         playPage?.destroy()
+        toolbox?.destroy()
         super.onDestroy()
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
-        outState.putBoolean("apps_selected", appsSelected)
+        outState.putBoolean("apps_selected", currentPage == Page.APPS)
+        outState.putBoolean("tools_selected", currentPage == Page.TOOLS)
+        outState.putBundle("tool_destination", fileDestination)
         outState.putInt("push_scroll", pushScroll.scrollY)
         outState.putBundle("play_page", playPage?.saveState() ?: playSavedState)
         super.onSaveInstanceState(outState)
@@ -117,8 +137,8 @@ class MainActivity : Activity() {
 
     @Deprecated("兼容 Android 10 及以上系统的返回键")
     override fun onBackPressed() {
-        if (appsSelected && playPage?.cancelSelection() == true) return
-        if (appsSelected) showPage(false) else super.onBackPressed()
+        if (currentPage == Page.APPS && playPage?.cancelSelection() == true) return
+        if (currentPage != Page.PUSH) showPage(Page.PUSH) else super.onBackPressed()
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -131,11 +151,38 @@ class MainActivity : Activity() {
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
         if (requestCode == PICK_APK && resultCode == RESULT_OK) data?.data?.let { controller.import(it) }
+        if (requestCode == PICK_TOOL_FILE) {
+            val target = fileDestination ?: return
+            fileDestination = null
+            if (resultCode == RESULT_OK && currentPage == Page.TOOLS) data?.data?.let {
+                toolbox?.receiveSelection(it, target.getString("folder").orEmpty(), target.getString("device").orEmpty(),
+                    target.getString("address").orEmpty())
+            }
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun pickToolFile(device: TvDevice, folder: String) {
+        fileDestination = Bundle().apply {
+            putString("device", device.id)
+            putString("address", device.address)
+            putString("folder", folder)
+        }
+        try {
+            startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+                addCategory(Intent.CATEGORY_OPENABLE)
+                type = "*/*"
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }, PICK_TOOL_FILE)
+        } catch (_: Exception) {
+            fileDestination = null
+            Toast.makeText(this, "无法打开文件选择器", Toast.LENGTH_SHORT).show()
+        }
     }
 
     private fun handleIncoming(intent: Intent) {
         if (intent.getBooleanExtra("show_downloads", false)) {
-            showPage(true)
+            showPage(Page.APPS)
             playPage?.showLibrary()
             intent.removeExtra("show_downloads")
         }
@@ -146,7 +193,7 @@ class MainActivity : Activity() {
             else -> null
         }
         if (uri != null) {
-            showPage(false)
+            showPage(Page.PUSH)
             if (controller.state.busy) Toast.makeText(this, "请等待当前任务结束", Toast.LENGTH_SHORT).show()
             else controller.import(uri)
         }
@@ -170,10 +217,7 @@ class MainActivity : Activity() {
         }
         pushPage.addView(pushScroll, LinearLayout.LayoutParams(-1, 0, 1f))
 
-        val header = row()
-        header.addView(label("推送", if (compact) 26 else 32, ink, true), weight())
-        header.addView(iconButton(UiIcon.Kind.MORE, "更多选项") { showMenu(it) }, LinearLayout.LayoutParams(dp(44), dp(44)))
-        page.addView(header, margin(bottom = if (compact) 4 else 8))
+        page.addView(ui.header("推送", "更多选项", action = ::showMenu), margin(bottom = if (compact) 4 else 12))
 
         val selection = if (wide) row() else column()
         page.addView(selection, LinearLayout.LayoutParams(-1, -2, 1f))
@@ -229,6 +273,10 @@ class MainActivity : Activity() {
         fileActions.addView(replaceApk, LinearLayout.LayoutParams(0, -2, 1f).apply { marginEnd = dp(10) })
         fileActions.addView(clearApk, LinearLayout.LayoutParams(0, -2, 1f))
         fileRow.addView(fileActions, margin(top = 24).apply { width = dp(280).coerceAtMost(contentWidth - dp(80)) })
+        installHere = LocalInstallActivity.link(this, 14f) {
+            controller.state.apk?.let { LocalInstallActivity.open(this, it) }
+        }
+        fileRow.addView(installHere, margin(top = 12).apply { width = -2; gravity = Gravity.CENTER_HORIZONTAL })
         selection.addView(fileRow, if (wide) weight().apply { marginEnd = dp(32) } else LinearLayout.LayoutParams(-1, -2, 1f))
 
         val destination = column()
@@ -286,10 +334,12 @@ class MainActivity : Activity() {
         val navigation = column().apply { setBackgroundColor(Color.WHITE) }
         navigation.addView(divider(), LinearLayout.LayoutParams(-1, 1))
         val tabs = row()
-        pushTab = tab("推送", UiIcon.Kind.PUSH) { showPage(false) }
-        appsTab = tab("应用", UiIcon.Kind.APPS) { showPage(true) }
+        pushTab = tab("推送", UiIcon.Kind.PUSH) { showPage(Page.PUSH) }
+        appsTab = tab("应用", UiIcon.Kind.APPS) { showPage(Page.APPS) }
+        toolsTab = tab("工具箱", UiIcon.Kind.TOOLS) { showPage(Page.TOOLS) }
         tabs.addView(pushTab, weight())
         tabs.addView(appsTab, weight())
+        tabs.addView(toolsTab, weight())
         navigation.addView(tabs, LinearLayout.LayoutParams(minOf(contentWidth, dp(480)), -2).apply { gravity = Gravity.CENTER_HORIZONTAL })
         root.addView(navigation)
         setContentView(root)
@@ -313,24 +363,37 @@ class MainActivity : Activity() {
         setOnClickListener { action() }
     }
 
-    private fun showPage(apps: Boolean) {
+    private fun showPage(page: Page) {
+        val apps = page == Page.APPS
+        val tools = page == Page.TOOLS
         if (!apps) playPage?.cancelSelection()
+        if (!tools && currentPage == Page.TOOLS) toolbox?.stop()
         (getSystemService(INPUT_METHOD_SERVICE) as InputMethodManager).hideSoftInputFromWindow(pages.windowToken, 0)
         currentFocus?.clearFocus()
         if (apps && playPage == null) {
-            playPage = PlayPage(this, playSavedState, { showPage(false) }, ::updateKeepScreenOn).also {
+            playPage = PlayPage(this, playSavedState, { showPage(Page.PUSH) }, ::updateKeepScreenOn).also {
                 pages.addView(it.view, FrameLayout.LayoutParams(-1, -1))
                 if (started) it.start()
             }
             playSavedState = null
         }
-        appsSelected = apps
-        pushPage.visibility = visible(!apps)
+        if (tools && toolbox == null) {
+            toolbox = ToolboxPage(this, ::selectDevice, ::pickToolFile).also {
+                pages.addView(it.view, FrameLayout.LayoutParams(-1, -1))
+                it.bind(controller.state)
+            }
+        }
+        currentPage = page
+        pushPage.visibility = visible(page == Page.PUSH)
         playPage?.view?.visibility = visible(apps)
-        pushTab.isSelected = !apps
-        appsTab.isSelected = apps
-        (pushTab.getChildAt(0) as ImageView).setImageDrawable(UiIcon(UiIcon.Kind.PUSH, if (apps) secondary else blue))
-        (appsTab.getChildAt(0) as ImageView).setImageDrawable(UiIcon(UiIcon.Kind.APPS, if (apps) blue else secondary))
+        toolbox?.view?.visibility = visible(tools)
+        fun select(tab: LinearLayout, kind: UiIcon.Kind, active: Boolean) {
+            tab.isSelected = active
+            (tab.getChildAt(0) as ImageView).setImageDrawable(UiIcon(kind, if (active) blue else secondary))
+        }
+        select(pushTab, UiIcon.Kind.PUSH, page == Page.PUSH)
+        select(appsTab, UiIcon.Kind.APPS, apps)
+        select(toolsTab, UiIcon.Kind.TOOLS, tools)
         updateKeepScreenOn()
     }
 
@@ -340,6 +403,7 @@ class MainActivity : Activity() {
         enable(fileRow, !state.busy && (state.apk != null || !playBusy))
         enable(replaceApk, !state.busy && !playBusy)
         enable(clearApk, !state.busy)
+        enable(installHere, !state.busy && !playBusy)
         val foregroundPlayTask = playPage?.foregroundBusy == true
         if (started && (state.busy || foregroundPlayTask)) window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         else window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
@@ -352,11 +416,12 @@ class MainActivity : Activity() {
         deviceAddress.text = device?.let {
             it.address + when {
                 state.hasPending -> " · 待核对"
-                state.tvInfo != null -> " · 可连接"
+                state.tvInfo != null -> " · 曾连接"
                 else -> ""
             }
         }.orEmpty()
         deviceAddress.visibility = visible(device != null)
+        toolbox?.bind(state)
         deviceRow.contentDescription = if (device == null) "选择设备" else "选择设备，${device.name}，${device.address}"
 
         val apk = state.apk
@@ -364,6 +429,7 @@ class MainActivity : Activity() {
         fileSubtitle.text = apk?.let { "${it.versionName} · ${size(it.size)}" } ?: "从文件或下载库选择"
         fileRow.contentDescription = if (apk == null) "选择 APK" else "安装包详情"
         fileActions.visibility = visible(apk != null)
+        installHere.visibility = visible(apk != null && !localDevice.check(apk).blocked)
         showApkIcon(apk)
 
         val stage = state.progress.stage
@@ -507,7 +573,7 @@ class MainActivity : Activity() {
             AppSheet.action(body, "从文件选择", primary = true) { dialog.dismiss(); chooseLocalApk() }
             AppSheet.action(body, "从下载库选择", primary = true) {
                 dialog.dismiss()
-                showPage(true)
+                showPage(Page.APPS)
                 playPage?.showLibrary()
             }
         }
@@ -527,76 +593,85 @@ class MainActivity : Activity() {
 
     private fun selectDevice() {
         devicePicker?.dismiss()
-        sheet("选择设备") { body, dialog ->
+        val saved = controller.state.devices
+        AppSheet.show(this, "选择设备", expanded = true, scrollBody = false) { body, dialog ->
             devicePicker = dialog
-            if (controller.state.devices.isNotEmpty()) body.addView(section("已保存"), margin(bottom = 4))
-            controller.state.devices.forEach { device ->
-                val line = row()
-                val selected = device.id == controller.state.selectedId
-                val choice = row().apply {
-                    setPadding(0, dp(13), dp(12), dp(13))
-                    background = ripple(Color.TRANSPARENT, 12)
-                    isFocusable = true
-                    setOnClickListener { dialog.dismiss(); controller.select(device.id) }
-                    val text = column()
-                    text.addView(label(device.name, 16, ink, true))
-                    text.addView(label(device.address, 12, secondary), margin(top = 5))
-                    addView(text, weight().apply { marginEnd = dp(10) })
-                    if (selected) addView(icon(UiIcon.Kind.CHECK, blue), LinearLayout.LayoutParams(dp(20), dp(20)))
-                    contentDescription = "选择 ${device.name}"
-                }
-                line.addView(choice, weight())
-                line.addView(iconButton(UiIcon.Kind.MORE, "管理 ${device.name}") {
-                    dialog.dismiss()
-                    manageDevice(device)
-                }, LinearLayout.LayoutParams(dp(44), dp(44)))
-                body.addView(line)
+            val adapter = DeviceAdapter(dialog)
+            val search = ui.field("搜索名称或 IP")
+            val field = ui.searchBox(search, "清除设备搜索").apply {
+                visibility = visible(saved.size >= 6)
             }
-            body.addView(section("局域网"), margin(top = 16, bottom = 8))
-            val nearby = column()
-            body.addView(nearby)
-            val scanRow = row().apply { setPadding(dp(8), dp(10), dp(8), dp(10)) }
-            val spinner = ProgressBar(this).apply { indeterminateTintList = ColorStateList.valueOf(blue) }
-            scanRow.addView(spinner, LinearLayout.LayoutParams(dp(18), dp(18)).apply { marginEnd = dp(10) })
-            val scanStatus = label("正在搜索…", 13, secondary)
-            scanRow.addView(scanStatus, weight())
-            body.addView(scanRow, margin(top = 8))
-            val retry = AppSheet.action(body, "重新搜索") {}
-            body.addView(divider(), margin(top = 8, bottom = 8))
-            AppSheet.action(body, "手动添加") { dialog.dismiss(); editDevice(null) }
+            val tools = row()
+            val inline = resources.configuration.screenWidthDp >= 540 && resources.configuration.fontScale <= 1.3f
+            if (inline) tools.addView(field, weight().apply { marginEnd = dp(6) })
+            else body.addView(field, margin(bottom = 4))
+            val online = CheckBox(this).apply {
+                text = "只看可达"
+                textSize = 13f
+                setTextColor(ink)
+                buttonTintList = ColorStateList.valueOf(blue)
+            }
+            tools.addView(online, if (inline) LinearLayout.LayoutParams(-2, -2) else weight())
+            val retry = button("刷新") {}
+            val manual = button("手动添加") { dialog.dismiss(); editDevice(null) }
+            if (resources.configuration.fontScale > 1.3f || resources.configuration.screenWidthDp < 360) {
+                listOf(retry, manual).forEach { it.setPadding(dp(8), dp(10), dp(8), dp(10)); it.textSize = 13f }
+            }
+            tools.addView(retry)
+            tools.addView(manual)
+            body.addView(tools)
+            val summary = label("", 12, secondary)
+            body.addView(summary, margin(top = 6, bottom = 10))
+            val list = ListView(this).apply {
+                divider = null
+                selector = android.graphics.drawable.ColorDrawable(Color.TRANSPARENT)
+                this.adapter = adapter
+                itemsCanFocus = true
+            }
+            body.addView(list, LinearLayout.LayoutParams(-1, 0, 1f))
             var discovery: DeviceDiscovery? = null
+            var state = DiscoveryState(true, emptyList())
+            fun renderList() {
+                val count = state.saved.values.count { it == Availability.REACHABLE }
+                val scan = when {
+                    state.searching -> "正在搜索…"
+                    state.message.isNotBlank() -> state.message
+                    state.devices.isEmpty() -> "未发现设备，请检查网络 ADB"
+                    else -> "搜索完成"
+                }
+                summary.text = if (saved.isEmpty()) scan else "已保存 ${saved.size} 台 · $count 台可达  ·  $scan"
+                val query = search.text.toString().trim()
+                val entries = mutableListOf<DeviceEntry>()
+                fun matches(name: String, address: String, status: Availability) =
+                    (!online.isChecked || status == Availability.REACHABLE) &&
+                        (name.contains(query, true) || address.contains(query, true))
+                saved.forEach { device ->
+                    val status = state.saved[device.address] ?: Availability.CHECKING
+                    if (matches(device.name, device.address, status)) {
+                        entries.add(DeviceEntry(device.name, device.address, status, device))
+                    }
+                }
+                state.devices.filter { it.address !in state.saved }.forEach { device ->
+                    val status = if (device.requiresPairing) Availability.PAIRING else Availability.REACHABLE
+                    if (matches(device.name, device.address, status)) {
+                        entries.add(DeviceEntry(device.name, device.address, status, nearby = device))
+                    }
+                }
+                adapter.entries = entries
+                adapter.notifyDataSetChanged()
+                if (entries.isEmpty() && (query.isNotBlank() || online.isChecked)) summary.append(" · 暂无匹配")
+            }
             fun startDiscovery() {
                 discovery?.close()
-                nearby.removeAllViews()
-                retry.visibility = View.GONE
-                discovery = DeviceDiscovery(this, controller.state.devices) { state ->
-                    spinner.visibility = visible(state.searching)
-                    retry.visibility = visible(!state.searching)
-                    scanStatus.text = when {
-                        state.searching -> "正在搜索…"
-                        state.message.isNotBlank() -> state.message
-                        state.devices.isEmpty() -> "未发现设备，请确认已开启网络 ADB"
-                        else -> "找到 ${state.devices.size} 台设备"
-                    }
-                    nearby.removeAllViews()
-                    state.devices.filter { found -> controller.state.devices.none { it.address == found.address } }.forEach { device ->
-                        nearby.addView(row().apply {
-                            minimumHeight = dp(64)
-                            setPadding(0, dp(12), dp(12), dp(12))
-                            background = ripple(Color.TRANSPARENT, 12)
-                            isFocusable = true
-                            contentDescription = "选择 ${device.name}，${device.address}"
-                            val text = column()
-                            text.addView(label(device.name, 16, ink, true).apply { singleLine() })
-                            text.addView(label(device.address + if (device.requiresPairing) " · 需配对" else "", 13, secondary), margin(top = 4))
-                            addView(text, weight().apply { marginEnd = dp(10) })
-                            addView(icon(UiIcon.Kind.CHEVRON, secondary), LinearLayout.LayoutParams(dp(18), dp(18)))
-                            setOnClickListener { chooseDiscovered(device, dialog) }
-                        }, margin())
-                    }
-                }.also { it.start() }
+                discovery = DeviceDiscovery(this, saved) { state = it; renderList() }.also { it.start() }
             }
             retry.setOnClickListener { startDiscovery() }
+            online.setOnCheckedChangeListener { _, _ -> renderList(); list.setSelection(0) }
+            search.addTextChangedListener(object : TextWatcher {
+                override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
+                override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {}
+                override fun afterTextChanged(text: Editable?) { renderList(); list.setSelection(0) }
+            })
             dialog.setOnDismissListener {
                 discovery?.close()
                 if (devicePicker === dialog) devicePicker = null
@@ -605,16 +680,93 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun chooseDiscovered(device: DiscoveredDevice, dialog: Dialog) {
-        if (device.requiresPairing) {
-            sheet("此设备需要配对") { body, notice ->
-                AppSheet.message(body, "当前支持传统网络 ADB，暂不支持配对码和 TLS 连接。可在设备上开启传统网络调试后重试。")
-                AppSheet.action(body, "知道了", primary = true) { notice.dismiss() }
+    private data class DeviceEntry(val name: String, val address: String, val status: Availability,
+        val saved: TvDevice? = null, val nearby: DiscoveredDevice? = null)
+
+    private inner class DeviceAdapter(private val dialog: Dialog) : BaseAdapter() {
+        var entries: List<DeviceEntry> = emptyList()
+        override fun getCount() = entries.size
+        override fun getItem(position: Int) = entries[position]
+        override fun getItemId(position: Int) = position.toLong()
+
+        override fun getView(position: Int, convertView: View?, parent: android.view.ViewGroup): View {
+            val holder = convertView?.tag as? DeviceLine ?: DeviceLine()
+            val entry = entries[position]
+            val device = entry.saved
+            val selected = device != null && device.id == controller.state.selectedId
+            val first = position == 0 || (entries[position - 1].saved == null) != (device == null)
+            with(holder) {
+                group.visibility = visible(first)
+                group.text = if (device == null) "局域网" else "已保存"
+                name.text = entry.name
+                address.text = entry.address
+                badge.text = entry.status.label
+                badge.setTextColor(when (entry.status) {
+                    Availability.REACHABLE -> green
+                    Availability.PAIRING -> warning
+                    else -> secondary
+                })
+                check.visibility = visible(selected)
+                more.visibility = visible(device != null)
+                more.contentDescription = "管理 ${entry.name}"
+                more.setOnClickListener { if (device != null) { dialog.dismiss(); manageDevice(device) } }
+                choice.contentDescription = "选择 ${entry.name}，${entry.address}，${entry.status.label}" + if (selected) "，已选中" else ""
+                choice.setOnClickListener {
+                    when {
+                        entry.status == Availability.PAIRING -> pairingNotice()
+                        device != null -> { dialog.dismiss(); controller.select(device.id) }
+                        entry.nearby != null -> chooseDiscovered(entry.nearby, dialog)
+                    }
+                }
+                return root
             }
-        } else {
-            dialog.dismiss()
-            controller.saveDevice(device.name, device.host, device.port.toString())
         }
+    }
+
+    private inner class DeviceLine {
+        val root = column()
+        val group = section("")
+        val name = label("", 16, ink, true).apply { maxLines = 2; ellipsize = TextUtils.TruncateAt.END }
+        val address = label("", 12, secondary).apply { fontFeatureSettings = "tnum" }
+        val badge = label("", 12, secondary, true)
+        val check = icon(UiIcon.Kind.CHECK, blue)
+        val more = iconButton(UiIcon.Kind.MORE, "") {}
+        val choice = row().apply {
+            background = ripple(Color.TRANSPARENT, 12)
+            isFocusable = true
+            setPadding(0, dp(12), 0, dp(12))
+        }
+
+        init {
+            root.tag = this
+            root.addView(group, margin(top = 10, bottom = 4))
+            val line = row()
+            val text = column()
+            val title = row()
+            title.addView(name, weight())
+            title.addView(check, LinearLayout.LayoutParams(dp(18), dp(18)).apply { marginStart = dp(6) })
+            text.addView(title)
+            text.addView(address, margin(top = 4))
+            val stack = resources.configuration.fontScale > 1.3f || resources.configuration.screenWidthDp < 350
+            if (stack) text.addView(badge, margin(top = 4))
+            choice.addView(text, weight().apply { marginEnd = dp(8) })
+            if (!stack) choice.addView(badge)
+            line.addView(choice, weight())
+            line.addView(more, LinearLayout.LayoutParams(dp(44), dp(44)))
+            root.addView(line)
+        }
+    }
+
+    private fun pairingNotice() {
+        sheet("此设备需要配对") { body, notice ->
+            AppSheet.message(body, "当前支持传统网络 ADB，暂不支持配对码和 TLS 连接。可在设备上开启传统网络调试后重试。")
+            AppSheet.action(body, "知道了", primary = true) { notice.dismiss() }
+        }
+    }
+
+    private fun chooseDiscovered(device: DiscoveredDevice, dialog: Dialog) {
+        dialog.dismiss()
+        controller.saveDevice(device.name, device.host, device.port.toString())
     }
 
     private fun manageDevice(device: TvDevice) {
@@ -627,6 +779,11 @@ class MainActivity : Activity() {
                 dialog.dismiss()
                 controller.select(device.id)
                 controller.connect()
+            }
+            AppSheet.action(body, "设备工具箱") {
+                dialog.dismiss()
+                if (controller.state.selectedId != device.id) controller.select(device.id)
+                if (controller.state.selectedId == device.id) showPage(Page.TOOLS)
             }
             AppSheet.action(body, "编辑设备") { dialog.dismiss(); editDevice(device) }
             AppSheet.action(body, "删除设备", destructive = true) {
@@ -642,17 +799,10 @@ class MainActivity : Activity() {
         sheet(if (device == null) "添加设备" else "编辑设备") { body, dialog ->
             fun field(title: String, value: String, hintText: String, input: Int): EditText {
                 body.addView(label(title, 13, secondary), margin(top = 12, bottom = 8))
-                return EditText(this).apply {
-                    setSingleLine(true)
+                return ui.field(hintText).apply {
                     inputType = input
                     imeOptions = android.view.inputmethod.EditorInfo.IME_ACTION_NEXT
-                    textSize = 16f
-                    setTextColor(ink)
-                    setHintTextColor(secondary)
-                    background = rounded(AppPalette.SURFACE, 10)
-                    setPadding(dp(14), dp(14), dp(14), dp(14))
                     setSelectAllOnFocus(true)
-                    hint = hintText
                     contentDescription = title
                     setText(value)
                     body.addView(this, margin())
@@ -686,6 +836,7 @@ class MainActivity : Activity() {
             AppSheet.details(body, "版本" to "${apk.versionName} (${apk.versionCode})", "大小" to size(apk.size),
                 "包名" to apk.packageName, "系统要求" to "Android API ${apk.minSdk}+", "架构" to apk.abis.joinToString().ifBlank { "通用" })
             if (apk.libraryId != null) AppSheet.details(body, "来源" to "Google Play · ${apk.files.size} 个 APK", "下载机型" to apk.downloadProfile)
+            AppSheet.details(body, "本机安装" to LocalDevice.read(this).check(apk).message)
         }
     }
 
@@ -751,7 +902,9 @@ class MainActivity : Activity() {
             body.addView(label("连接设备", 17, ink, true), margin(bottom = 8))
             body.addView(label("在目标设备上开启网络 ADB。点击“选择设备”搜索，或手动添加 IP 和端口。首次连接需在目标设备允许调试授权。", 15, secondary), margin(bottom = 22))
             body.addView(label("选择并安装", 17, ink, true), margin(bottom = 8))
-            body.addView(label("点击“选择安装包”，从文件或下载库选择，再点“推送并安装”。切换底部标签可继续任务，请保持应用在前台。", 15, secondary), margin(bottom = 22))
+            body.addView(label("从文件或下载库选择 APK 后，点击“推送并安装”发送到设备，或点击“安装到本机”查看本机安装提示。", 15, secondary), margin(bottom = 22))
+            body.addView(label("设备工具箱", 17, ink, true), margin(bottom = 8))
+            body.addView(label("打开底部“工具箱”，选择设备后可截屏、传文件、管理应用和进程、查看实时日志或重启设备。“手动命令”支持单行 Shell 指令和命令历史。请核对目标，仅执行可信指令。", 15, secondary), margin(bottom = 22))
             body.addView(label("发现范围", 17, ink, true), margin(bottom = 8))
             body.addView(label("手机与目标设备需在可互访的局域网。自动发现使用服务广播，并检查本机所在 /24 网段的 5555 端口；小网段按实际范围检查。未广播的自定义端口可手动添加。", 15, secondary), margin(bottom = 22))
             body.addView(label("连接范围", 17, ink, true), margin(bottom = 8))
@@ -773,61 +926,27 @@ class MainActivity : Activity() {
 
     private fun sheet(title: String, content: (LinearLayout, Dialog) -> Unit) = AppSheet.show(this, title, content)
 
-    private fun column() = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-    private fun row() = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+    private fun column() = ui.column()
+    private fun row() = ui.row()
     private fun section(text: String) = label(text, 13, secondary).apply { setPadding(dp(4), 0, 0, 0) }
     private fun divider() = View(this).apply { setBackgroundColor(separator); minimumHeight = 1 }
 
-    private fun label(value: String, size: Int, color: Int, medium: Boolean = false) = TextView(this).apply {
-        text = value
-        textSize = size.toFloat()
-        setTextColor(color)
-        typeface = Typeface.create(if (medium) "sans-serif-medium" else "sans-serif", Typeface.NORMAL)
-        includeFontPadding = false
-    }
-
+    private fun label(value: String, size: Int, color: Int, medium: Boolean = false) = ui.label(value, size, color, medium)
     private fun TextView.singleLine() { maxLines = 1; ellipsize = TextUtils.TruncateAt.END }
-
-    private fun button(title: String, filled: Boolean = false, action: () -> Unit) = Button(this).apply {
-        text = title
-        isAllCaps = false
-        textSize = 15f
-        typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
-        minHeight = dp(44)
-        minimumHeight = dp(44)
-        minWidth = dp(44)
-        minimumWidth = dp(44)
-        setPadding(dp(14), dp(10), dp(14), dp(10))
-        setTextColor(if (filled) Color.WHITE else blue)
-        background = ripple(if (filled) blue else Color.TRANSPARENT, 14)
-        stateListAnimator = null
-        elevation = 0f
-        setOnClickListener { action() }
-    }
-
-    private fun icon(kind: UiIcon.Kind, color: Int) = ImageView(this).apply {
-        setImageDrawable(UiIcon(kind, color))
-        importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
-    }
-
-    private fun iconButton(kind: UiIcon.Kind, description: String, action: (View) -> Unit) = ImageButton(this).apply {
-        setImageDrawable(UiIcon(kind, secondary))
-        setPadding(dp(11), dp(11), dp(11), dp(11))
-        background = ripple(Color.TRANSPARENT, 22)
-        contentDescription = description
-        setOnClickListener { action(it) }
-    }
-
-    private fun ripple(color: Int, radius: Int) = RippleDrawable(ColorStateList.valueOf(0x18007AFF), rounded(color, radius), rounded(Color.WHITE, radius))
-    private fun rounded(color: Int, radius: Int) = GradientDrawable().apply { setColor(color); cornerRadius = dp(radius).toFloat() }
-    private fun dp(value: Int) = (value * resources.displayMetrics.density).toInt()
-    private fun margin(top: Int = 0, bottom: Int = 0) = LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(top); bottomMargin = dp(bottom) }
-    private fun weight() = LinearLayout.LayoutParams(0, -2, 1f)
+    private fun button(title: String, filled: Boolean = false, action: () -> Unit) = ui.button(title, filled, action)
+    private fun icon(kind: UiIcon.Kind, color: Int) = ui.icon(kind, color)
+    private fun iconButton(kind: UiIcon.Kind, description: String, action: (View) -> Unit) = ui.iconButton(kind, description, action)
+    private fun ripple(color: Int, radius: Int) = ui.ripple(color, radius)
+    private fun rounded(color: Int, radius: Int) = ui.rounded(color, radius)
+    private fun dp(value: Int) = ui.dp(value)
+    private fun margin(top: Int = 0, bottom: Int = 0) = ui.margin(top, bottom)
+    private fun weight() = ui.weight()
     private fun visible(show: Boolean) = if (show) View.VISIBLE else View.GONE
     private fun enable(view: View, enabled: Boolean) { view.isEnabled = enabled }
 
     companion object {
         private const val PICK_APK = 10
+        private const val PICK_TOOL_FILE = 11
         fun size(bytes: Long): String = when {
             bytes >= 1024 * 1024 * 1024 -> String.format(Locale.ROOT, "%.2f GiB", bytes / (1024.0 * 1024 * 1024))
             bytes >= 1024 * 1024 -> String.format(Locale.ROOT, "%.1f MiB", bytes / (1024.0 * 1024))

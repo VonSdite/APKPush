@@ -2,8 +2,12 @@ package dev.tvapkpush
 
 import android.app.Instrumentation
 import android.content.ContextWrapper
+import android.content.res.AssetFileDescriptor
+import android.os.ParcelFileDescriptor
+import android.os.SystemClock
 import dev.tvapkpush.core.JobControl
 import dev.tvapkpush.core.PushFailure
+import dev.tvapkpush.data.DirectApkSource
 import dev.tvapkpush.install.LocalInstaller
 import dev.tvapkpush.play.DownloadLibrary
 import dev.tvapkpush.play.VerifiedDownload
@@ -27,6 +31,16 @@ object LocalInstallSmokeCheck {
         val version = base.packageManager.getPackageInfo(base.packageName, 0).longVersionCode
         val control = JobControl()
         val hash = VerifiedDownload.digest(source, control)
+        fun checkContent(input: java.io.InputStream) {
+            val digest = MessageDigest.getInstance("SHA-256")
+            val buffer = ByteArray(128 * 1024)
+            while (true) {
+                val count = input.read(buffer)
+                if (count < 0) break
+                digest.update(buffer, 0, count)
+            }
+            check(digest.digest().joinToString("") { "%02x".format(it.toInt() and 255) } == hash)
+        }
         val id = UUID.randomUUID().toString()
         val sessions = mutableListOf<Int>()
         try {
@@ -47,19 +61,26 @@ object LocalInstallSmokeCheck {
             installer.openSession(sessionId).use { session ->
                 check(session.names.toSet() == setOf("base.apk", "split-1.apk"))
                 session.names.forEach { name ->
-                    val digest = MessageDigest.getInstance("SHA-256")
-                    session.openRead(name).use { input ->
-                        val buffer = ByteArray(128 * 1024)
-                        while (true) {
-                            val count = input.read(buffer)
-                            if (count < 0) break
-                            digest.update(buffer, 0, count)
-                        }
-                    }
-                    check(digest.digest().joinToString("") { "%02x".format(it.toInt() and 255) } == hash)
+                    session.openRead(name).use(::checkContent)
                 }
             }
             installer.abandonSession(sessionId)
+
+            report("Checking direct APK source staging and descriptor reuse.")
+            val descriptor = ParcelFileDescriptor.open(source, ParcelFileDescriptor.MODE_READ_ONLY)
+            AssetFileDescriptor(descriptor, 0, source.length()).use { asset ->
+                checkNotNull(DirectApkSource.from(asset)).use { direct ->
+                    val imported = selected.copy(file = direct.file, source = direct, downloadSize = source.length(),
+                        splits = emptyList(), libraryId = null)
+                    val directId = LocalInstaller.stage(context, imported, control).also { sessions.add(it) }
+                    installer.openSession(directId).use { session ->
+                        check(session.names.toList() == listOf("base.apk"))
+                        session.openRead("base.apk").use(::checkContent)
+                    }
+                    installer.abandonSession(directId)
+                    direct.openStream().use { check(it.read() == 'P'.code) }
+                }
+            }
 
             report("Checking cancellation, incompatible architecture and partial-session cleanup.")
             val cancelled = JobControl().apply { cancel() }
@@ -71,7 +92,12 @@ object LocalInstallSmokeCheck {
                 check(apk.splits.single().delete())
                 check(runCatching { LocalInstaller.stage(context, apk, control) }.isFailure)
             }
-            check(installer.mySessions.map { it.sessionId }.toSet() == sessionsBefore) { "Unfinished install session remains" }
+            // 系统异步移除已放弃的安装会话。
+            val deadline = SystemClock.uptimeMillis() + 3000
+            while (installer.mySessions.map { it.sessionId }.toSet() != sessionsBefore) {
+                check(SystemClock.uptimeMillis() < deadline) { "Unfinished install session remains" }
+                SystemClock.sleep(30)
+            }
             check(File(context.cacheDir, "play-apks").listFiles().orEmpty().none { it.name.startsWith(".install-") })
             check(library.contains(id) && selected.files.all { VerifiedDownload.digest(it, control) == hash })
             return "Local split-session staging, verified content, cache isolation, cancellation, compatibility and failure cleanup passed.\n"

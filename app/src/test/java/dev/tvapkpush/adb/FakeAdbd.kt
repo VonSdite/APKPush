@@ -28,6 +28,8 @@ class FakeAdbd(
     val uploaded = ByteArrayOutputStream()
     val commands = java.util.Collections.synchronizedList(mutableListOf<String>())
     val paths = java.util.Collections.synchronizedList(mutableListOf<String>())
+    val services = java.util.Collections.synchronizedList(mutableListOf<String>())
+    var screenshot = byteArrayOf()
     private val work = executor.submit {
         try {
             server.accept().use { peer ->
@@ -66,8 +68,16 @@ class FakeAdbd(
             val localId = open.arg0
             remoteId++
             val destination = open.data.toString(Charsets.UTF_8).trimEnd('\u0000')
+            services.add(destination)
             send(AdbPacket("OKAY", remoteId, localId))
-            if (destination == "sync:") {
+            if (destination == "reboot:") return
+            if (destination.startsWith("exec:")) {
+                val data = if (destination == "exec:screencap -p") screenshot else "sample log\n".toByteArray()
+                send(AdbPacket("WRTE", remoteId, localId, data))
+                assertEquals("OKAY", read().command)
+                send(AdbPacket("CLSE", remoteId, localId))
+                assertEquals("CLSE", read().command)
+            } else if (destination == "sync:") {
                 val pending = ByteArrayOutputStream()
                 var done = false
                 while (true) {

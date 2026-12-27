@@ -14,7 +14,7 @@
 
 ---
 
-APK Push combines **device installation** and **Google Play downloads** in two focused tabs. Choose a local APK or download an app, select an Android device on your network, and install it. Neither device needs root or a companion receiver app. The target must expose a working network ADB service.
+APK Push has three tabs for **installation**, **apps** and **device tools**. Choose a local APK or download an app, select an Android device on your network, and install it. Neither device needs root or a companion receiver app. The target must expose a working network ADB service.
 
 ## Screenshots
 
@@ -40,11 +40,13 @@ Actual phone and emulator screenshots from versions 1.10.0–1.12.1, with the de
 | Feature | What it does |
 | --- | --- |
 | **Install from your phone** | Select a local APK or a downloaded app, follow transfer progress, verify the installed version, and launch the app on the target. |
-| **Discover local devices** | Combine mDNS, port probes, and saved endpoints; enter an IP address and port manually when needed. |
+| **Discover local devices** | Check saved ADB ports, filter reachable devices and search by name or IP when you have at least six saved devices. |
+| **Device toolbox** | Save screenshots, transfer files in either direction, manage apps and processes, filter live logs and reboot the selected device. |
+| **Manual commands** | Open **工具箱 → 手动命令** to run a single-line shell command or `adb shell` instruction, inspect the exit code, copy output and recall recent commands. |
 | **Download from Google Play** | Search free apps, retrieve standalone or split APKs for a device profile, and check downloaded apps for updates. |
-| **Background download queue** | Run up to 3 downloads concurrently, with pause, resume, cancel, manual retry, and range-based resumption when supported. |
+| **Background download queue** | Run up to 3 downloads concurrently. Tap the square in a progress ring to pause or the triangle to resume. Cancellation and manual retry are also available. |
 | **Accessible files** | Save completed packages to `Download/APK Push/`; swipe to delete or long-press to select multiple downloads. |
-| **Install locally** | Hand standalone and split packages from the library to Android's system installer for user confirmation. |
+| **Install locally** | Install a selected APK or a complete library download. Preview Android version, ABI, storage, permission and visible installed version checks before system confirmation. |
 | **Searchable device profiles** | Use your phone's configuration or 23 bundled profiles; filter by brand, model, API level, Android version, and ABI. |
 | **Less copying** | Stream readable standalone APKs through retained file descriptors and verify downloaded files during transfer; prepare split packages in temporary storage. |
 
@@ -52,7 +54,7 @@ Actual phone and emulator screenshots from versions 1.10.0–1.12.1, with the de
 
 ### 1. Prepare the app and target
 
-Download the signed **release APK** and SHA-256 checksum from [GitHub Releases](https://github.com/VonSdite/APKPush/releases/latest), or [build from source](#build-from-source). The current version is **1.12.1** and requires **Android 10 / API 29 or later**.
+Download the signed **release APK** and SHA-256 checksum from [GitHub Releases](https://github.com/VonSdite/APKPush/releases/latest), or [build from source](#build-from-source). The source version is **1.14.0** and requires **Android 10 / API 29 or later**.
 
 Connect both devices to a mutually reachable LAN. Enable **network ADB / network debugging** in the target's developer settings. The target can use Wi-Fi or Ethernet.
 
@@ -119,7 +121,7 @@ For example, BRAVIA VU2 describes an API 30, 32-bit ARM television; it does not 
 <details>
 <summary><strong>How do I install a downloaded .apks file on this phone?</strong></summary>
 
-A `.apks` archive contains the split APKs for one app. Open its details in **已下载** (Downloaded), choose **安装到本机** (Install on this device), and confirm in Android's installer. You may need to allow APK Push to install apps first.
+A `.apks` archive contains the split APKs for one app. Choose **安装到本机** (Install on this device) in **已下载** (Downloaded) and confirm in Android's installer. You may need to allow APK Push to install apps first.
 
 Completed files live in `Download/APK Push/` and remain after uninstalling APK Push. The library index is app data: reinstalling APK Push does not automatically re-import those files.
 
@@ -152,7 +154,7 @@ export ANDROID_HOME=/path/to/android-sdk
 sh scripts/build.sh
 ```
 
-The scripts run unit tests, Android Lint, and APK packaging. The output is `artifacts/APK-Push-1.12.1-debug.apk`. The first build downloads dependencies; once cached, pass the desired tasks followed by `--offline`.
+The scripts run unit tests, Android Lint, and APK packaging. The output is `artifacts/APK-Push-1.14.0-debug.apk`. The first build downloads dependencies. Once cached, pass the desired tasks followed by `--offline`.
 
 Caches, intermediate files, and the development signing key stay under `tmp/` and are excluded from Git. Keep `tmp/keys/debug.keystore` to preserve the signing identity across local builds. Production distribution needs a stable release signing configuration. The application ID is `dev.tvapkpush`.
 
@@ -162,7 +164,7 @@ See the [release guide](docs/releasing.md) (Chinese) for production signing. Rel
 
 APK Push uses Kotlin and native Android Views. The source is organized into `adb/` for protocol and transport, `core/` for installation, `discovery/` for LAN discovery, `data/` for imports and persistence, `play/` for search and downloads, and `install/` for local installation.
 
-Version 1.12.1 passed **89 JVM tests** and Android Lint with **0 errors and 2 known warnings**. Relevant interactions were checked on an API 31 phone and an API 37 emulator. Full installation from a physical phone to a physical TV remains unverified; these results are not a universal compatibility guarantee.
+Version 1.14.0 passed **106 JVM tests** and Android Lint with **0 errors and 3 warnings**. Relevant interactions were checked on an API 31 phone and an API 37 emulator. Full installation from a physical phone to a physical TV remains unverified.
 
 - [Architecture and ADB design](docs/adb-design.md) (Chinese)
 - [Validation record and limitations](docs/validation.md) (Chinese)

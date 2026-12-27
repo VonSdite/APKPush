@@ -11,6 +11,11 @@
 | PushController | 单任务执行、工作线程、状态通知、取消和页面生命周期 |
 | IdentityStore | Android Keystore 中的 RSA-2048 身份与 ADB 签名 |
 | AdbSession | TCP、AUTH、ADB 流、sync v1、shell v2 与旧版 shell |
+| ToolboxPage / ToolConnection | 当前目标、前台连接、串行执行、授权提示及取消 |
+| ToolFiles / ToolStorage / RemoteFiles | PNG 截图、共享目录浏览、双向传输和 MediaStore 写入 |
+| TaskBrowser / DeviceTools | 当前用户应用、进程查询和应用操作 |
+| CommandConsole / ManualCommand / LogViewer | 单行输入解析、命令历史、退出码、日志接收与筛选 |
+| LocalDevice / LocalInstaller | 本机安装条件检查、文件读取与系统安装会话 |
 | ApkImporter / DirectApkSource | 读取授权 URI、只读句柄生命周期、兼容缓存、包信息与 ABI 解析 |
 | DeviceStore | 设备列表、选中设备、持久化任务日志 |
 | Installer / TvRemote | 兼容性检查、安装、版本查询、结果恢复、清理与打开应用 |
@@ -47,6 +52,12 @@ ADB 使用 Kotlin 标准库和 Android / Java 公开 API，实现范围为传统
 主动探测先检查本机所在 `/24`，再扩展到实际子网内最多 `/22` 范围；较小子网使用实际范围。默认端口为 5555，最多 32 个探测线程。已保存地址的实际端口与广播公布的传统 ADB 服务使用另外 4 个线程。本机 `/24`、保存与广播目标在超时后补扫一次，其他相邻地址探测一次；连接和单次读取首轮超时为 800 毫秒，补扫为 1600 毫秒。服务解析单项等待 2500 毫秒，失败或超时后重试一次，迟到的回调不覆盖当前解析；Android 14 及以上停止超时解析。扫描总时限与取消会关闭活动 socket。
 
 探测只发送 CNXN，验证 AUTH、CNXN 或 STLS 响应，不签名、不发送公钥、不打开远端服务。服务广播地址须匹配当前局域网的直连路由，普通开放端口不直接视为 ADB。关闭面板后停止广播发现、线程与 socket，已排队的回调不再更新界面。重新搜索创建独立会话。
+
+已保存设备按地址和端口汇总各网络的探测结果。传统 ADB 握手成功显示“ADB 可达”，TLS 响应显示“需配对”。全部适用网络都完成探测且没有响应时显示“未响应”，搜索截止时仍在等待的地址显示“未确认”。面板使用可复用的列表行，筛选不改变保存顺序。
+
+工具箱通过独立的 AdbSession 连接用户选中的设备，各工具顺序复用连接。切换标签、切换目标、离开前台、停止等待或通信错误会关闭会话。手动命令各自打开一个 Shell 流，最长等待 30 秒。单行 UTF-8 输入最多 3900 字节。最近 20 条命令存于当前目标的页面内存，命令和输出不写入应用日志或持久存储。
+
+工具箱通过 `exec:screencap -p` 接收最多 32 MiB 的 PNG 并缩放预览，用户确认后保存原始数据。文件工具使用 ADB sync v1 的 LIST、RECV 和 SEND，忽略链接及非法路径分量。接收文件按目录返回的长度核对，完成后发布 MediaStore 条目。应用操作前核对目标的当前用户，重启应用先解析启动入口。实时日志通过独立的 `exec:logcat` 流读取并保留最近 32768 个字符。
 
 连接地址使用 IPv4 / IPv6 字面值，端口范围为 1–65535。用户从发现列表选择目标，或手动填写；发现结果不会自动连接或安装。
 
@@ -89,7 +100,7 @@ Play 拆分包使用同一任务 UUID，主包沿用上述路径，其余路径�
 - 记录有非空序列号时，重连设备的序列号必须相同；不符时保留任务且不清理远端文件。
 - 无法读取设备序列号的设备依靠用户保存和选择的地址识别，用户需确认该地址仍属于原设备。
 
-ADB 安装任务在进程内由 Application 持有。MainActivity 的底部导航切换两个页面视图，切换标签与旋转屏幕保留当前任务。应用进入后台时取消 ADB 等待。进程被系统终止后，安装持久化记录支持下次手动核对。
+ADB 安装任务在进程内由 Application 持有。MainActivity 的底部导航切换推送、应用和工具箱页面，切换标签与旋转屏幕保留当前推送任务。应用进入后台时取消 ADB 等待。进程被系统终止后，安装持久化记录支持下次手动核对。
 
 Google Play 下载由 `PlayDownloadService` 的 `dataSync` 前台服务承载，返回 `START_NOT_STICKY`。队列最多运行 3 个下载工作线程，按加入顺序分配空闲名额；暂停和取消中的线程实际退出后才释放名额。暂停、失败的任务保留文件并等待用户点击“继续”或“重试”，手动恢复加入队尾。断网时等待任务进入待重试状态，网络恢复和应用启动不自动重试。各任务的标识、包名、机型快照、阶段和进度作为有序列表通过 `AtomicFile` 保存，读取兼容单任务记录；安装包半成品保存在对应 `.partial-<id>` 目录。取消只清理对应任务的未完成文件。服务通知按任务分组，每个动作绑定任务标识，旧任务动作不会影响其他任务。实际传输期间持有带超时的局部唤醒锁，全部任务停止后释放并停止服务。搜索和下载库操作使用独立工作线程。
 
@@ -117,6 +128,6 @@ Google Play 下载由 `PlayDownloadService` 的 `dataSync` 前台服务承载，
 
 - [ADB 官方文档](https://developer.android.com/tools/adb)
 - [ADB 协议](https://android.googlesource.com/platform/packages/modules/adb/+/refs/heads/main/OVERVIEW.TXT)
-- [ADB sync 协议](https://android.googlesource.com/platform/packages/modules/adb/+/refs/heads/main/SYNC.TXT)
+- [ADB sync 协议](https://android.googlesource.com/platform/packages/modules/adb/+/refs/heads/main/docs/dev/sync.md)
 - [ADB 无线调试设计](https://android.googlesource.com/platform/packages/modules/adb/+/refs/heads/main/docs/dev/adb_wifi.md)
 - [libadb-android](https://github.com/MuntashirAkon/libadb-android)

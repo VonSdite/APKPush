@@ -147,7 +147,9 @@ object PlayUpdatesSmokeCheck {
                 val activeRow = find(ui.view, "Result 18").parent.parent as View
                 check((activeRow.parent as ViewGroup).indexOfChild(activeRow) == 18)
                 check(play.state.apps.map { it.packageName } == searchOrder)
-                play.pauseDownload(play.state.tasks.single().id)
+                val pause = descendants(activeRow).filterIsInstance<DownloadButton>().single { it.isShown }
+                check(pause.text == "暂停" && pause.contentDescription.contains("%"))
+                check(pause.performClick())
             }
             await { play.state.tasks.single().phase == DownloadPhase.PAUSED }
             main {
@@ -155,12 +157,23 @@ object PlayUpdatesSmokeCheck {
                 ui.showLibrary()
             }
             instrumentation.waitForIdleSync()
-            main { check(windowY(find(ui.view, "Saved APK")) < windowY(find(ui.view, "Result 18"))) }
+            main {
+                check(windowY(find(ui.view, "Saved APK")) < windowY(find(ui.view, "Result 18")))
+                val install = find(ui.view, "安装到本机") as TextView
+                check(install.contentDescription == "安装到本机 Saved APK" && install.isClickable)
+                check(install.width == kotlin.math.ceil(install.layout.getLineWidth(0)).toInt())
+                check(install.height == install.layout.height && !install.includeFontPadding)
+                play.listener?.invoke(play.state.copy(downloads = listOf(original.copy(minSdk = Int.MAX_VALUE))))
+                check(!install.isShown)
+                play.listener?.invoke(play.state)
+                check(install.isShown)
+                val resume = descendants(ui.view).filterIsInstance<DownloadButton>().single { it.isShown }
+                check(resume.text == "继续" && resume.performClick())
+            }
 
             report("Checking completion keeps result order until the next search.")
             main {
                 find(ui.view, "Google Play").performClick()
-                play.retryDownload(play.state.tasks.single().id)
                 play.serviceStarted({})
             }
             instrumentation.waitForIdleSync()

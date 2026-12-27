@@ -43,6 +43,8 @@ class PushController(context: Context, private val downloads: DownloadLibrary) {
     var listener: ((ScreenState) -> Unit)? = null
     var state = ScreenState()
         private set
+    internal var selectionId = ""
+        private set
 
     init {
         importer.discardStale()
@@ -118,7 +120,11 @@ class PushController(context: Context, private val downloads: DownloadLibrary) {
 
     private fun selected(apk: ApkFile) {
         val stamps = apk.files.map(FileStamp::read)
-        main.post { preparedFiles = stamps; state = state.copy(apk = apk) }
+        main.post {
+            selectionId = UUID.randomUUID().toString()
+            preparedFiles = stamps
+            state = state.copy(apk = apk)
+        }
     }
 
     private fun discardImport(apk: ApkFile?, keepLibraryId: String? = null) {

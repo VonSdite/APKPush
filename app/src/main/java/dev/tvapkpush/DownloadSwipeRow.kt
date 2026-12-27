@@ -42,7 +42,7 @@ internal class DownloadSwipeRow(
         textSize = 15f
         isAllCaps = false
         typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
-        setTextColor(0xFFC83C46.toInt())
+        setTextColor(AppPalette.DANGER)
         background = RippleDrawable(ColorStateList.valueOf(0x14C83C46), null,
             GradientDrawable().apply { setColor(Color.WHITE); cornerRadius = dp(12).toFloat() })
         stateListAnimator = null

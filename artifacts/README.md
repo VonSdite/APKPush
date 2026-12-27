@@ -1,6 +1,6 @@
 # APK 交付目录
 
-`APK-Push-1.12.1-release.apk` 是正式签名包，`debuggable=false`，安装目标为 Android 10 及以上手机。包名为 `dev.tvapkpush`，版本号为 `1.12.1` / `26`。同名 `.sha256` 文件记录 APK 的 SHA-256 摘要。
+`APK-Push-1.14.0-release.apk` 是正式签名包，`debuggable=false`，安装目标为 Android 10 及以上手机。包名为 `dev.tvapkpush`，版本号为 `1.14.0` / `28`。同名 `.sha256` 文件记录 APK 的 SHA-256 摘要。
 
 项目根目录的 `scripts/build.ps1` 或 `scripts/build.sh` 负责检查与打包。`packageReleaseApk` 和 `packageDebugApk` 分别将正式包和调试包复制到本目录。签名配置见[发布指南](../docs/releasing.md)。
 

@@ -29,7 +29,12 @@ data class DiscoveredDevice(val name: String, val host: String, val port: Int, v
     val address: String get() = if (host.contains(':')) "[$host]:$port" else "$host:$port"
 }
 
-data class DiscoveryState(val searching: Boolean, val devices: List<DiscoveredDevice>, val message: String = "")
+data class DiscoveryState(
+    val searching: Boolean,
+    val devices: List<DiscoveredDevice>,
+    val message: String = "",
+    val saved: Map<String, Availability> = emptyMap(),
+)
 
 @Suppress("DEPRECATION")
 class DeviceDiscovery(context: Context, private val savedDevices: List<TvDevice> = emptyList(),
@@ -43,6 +48,7 @@ class DeviceDiscovery(context: Context, private val savedDevices: List<TvDevice>
     private val systemRoutedNetworks = ConcurrentHashMap.newKeySet<Network>()
     private val requested = ConcurrentHashMap.newKeySet<String>()
     private val found = linkedMapOf<String, DiscoveredDevice>()
+    private val availability = SavedAvailability(savedDevices)
     private val listeners = mutableListOf<NsdManager.DiscoveryListener>()
     private data class Resolution(val service: NsdServiceInfo, val attempt: Int = 0)
     private val resolveQueue = ArrayDeque<Resolution>()
@@ -54,6 +60,7 @@ class DeviceDiscovery(context: Context, private val savedDevices: List<TvDevice>
     @Volatile private var closed = false
     private var networks = emptyList<Network>()
     private val finish = Runnable { finishSearch() }
+    private val updateSaved = Runnable { if (!closed) emit() }
     private val idleCheck = object : Runnable {
         override fun run() {
             if (closed) return
@@ -76,19 +83,24 @@ class DeviceDiscovery(context: Context, private val savedDevices: List<TvDevice>
             finishSearch("请连接 Wi-Fi 或有线局域网")
             return
         }
-        changed(DiscoveryState(true, emptyList()))
         networks.forEach { lan ->
+            val links = connectivity.getLinkProperties(lan) ?: return@forEach
+            val routes = links.routes.filter { !it.isDefaultRoute && !it.hasGateway() }
             savedDevices.forEach { device ->
                 val host = runCatching { InetAddress.getByName(device.host) }.getOrNull()
-                if (host != null && validHost(host, lan)) probe(lan, device.host, device.port, device.name, priority = true)
+                if (host != null && !host.isAnyLocalAddress && !host.isLoopbackAddress && !host.isMulticastAddress &&
+                    routes.any { it.matches(host) }) {
+                    probe(lan, device.host, device.port, device.name, priority = true, savedAddress = device.address)
+                }
             }
-            val addresses = connectivity.getLinkProperties(lan)?.linkAddresses.orEmpty().filter { it.address is Inet4Address }
+            val addresses = links.linkAddresses.filter { it.address is Inet4Address }
             val ownHosts = addresses.map { it.address.hostAddress.orEmpty() }.toSet()
             val localBlocks = ownHosts.map { it.substringBeforeLast('.') }.toSet()
             addresses.flatMap { LanAddresses.nearby(it.address as Inet4Address, it.prefixLength) }.distinct().filterNot { it in ownHosts }.forEach {
                 probe(lan, it, 5555, retry = it.substringBeforeLast('.') in localBlocks)
             }
         }
+        emit()
         listOf("_adb._tcp.", "_adb-tls-connect._tcp.", "_adb-tls-pairing._tcp.").forEach { type ->
             if (Build.VERSION.SDK_INT >= 33) networks.forEach { discover(type, it) } else discover(type, null)
         }
@@ -180,16 +192,20 @@ class DeviceDiscovery(context: Context, private val savedDevices: List<TvDevice>
         return connectivity.getLinkProperties(lan)?.routes.orEmpty().any { !it.isDefaultRoute && !it.hasGateway() && it.matches(address) }
     }
 
-    private fun probe(lan: Network, host: String, port: Int, name: String = "", priority: Boolean = false, retry: Boolean = true) {
+    private fun probe(lan: Network, host: String, port: Int, name: String = "", priority: Boolean = false,
+        retry: Boolean = true, savedAddress: String? = null) {
         if (closed || !requested.add("$lan/$host:$port")) return
-        submitProbe(lan, host, port, name, priority, retry, 0)
+        if (savedAddress != null) availability.begin(savedAddress)
+        submitProbe(lan, host, port, name, priority, retry, 0, savedAddress)
     }
 
-    private fun submitProbe(lan: Network, host: String, port: Int, name: String, priority: Boolean, retry: Boolean, attempt: Int) {
+    private fun submitProbe(lan: Network, host: String, port: Int, name: String, priority: Boolean, retry: Boolean,
+        attempt: Int, savedAddress: String?) {
         if (closed) return
         pending.incrementAndGet()
         try {
             (if (priority) advertisedProbes else probes).execute {
+                var retrying = false
                 try {
                     if (closed) return@execute
                     val socket = probeSocket(lan)
@@ -201,13 +217,21 @@ class DeviceDiscovery(context: Context, private val savedDevices: List<TvDevice>
                             }
                         } catch (_: SocketTimeoutException) {
                             if (retry && attempt == 0 && !closed) {
-                                main.post { submitProbe(lan, host, port, name, priority, retry, 1) }
+                                retrying = true
+                                main.post { submitProbe(lan, host, port, name, priority, retry, 1, savedAddress) }
                             }
                         } finally { sockets.remove(socket) }
                     }
                 } catch (_: Exception) {
                     // 未开放端口和非 ADB 服务不进入发现列表。
-                } finally { pending.decrementAndGet() }
+                } finally {
+                    if (!retrying && savedAddress != null) main.post {
+                        if (!closed && availability.complete(savedAddress) && !main.hasCallbacks(updateSaved)) {
+                            main.postDelayed(updateSaved, 100)
+                        }
+                    }
+                    pending.decrementAndGet()
+                }
             }
         } catch (_: RejectedExecutionException) { pending.decrementAndGet() }
     }
@@ -228,18 +252,24 @@ class DeviceDiscovery(context: Context, private val savedDevices: List<TvDevice>
     private fun publish(device: DiscoveredDevice) {
         if (closed) return
         found[device.address] = device
-        changed(DiscoveryState(true, found.values.toList()))
+        availability.found(device.address, device.requiresPairing)
+        emit()
+    }
+
+    private fun emit(message: String = "") {
+        changed(DiscoveryState(!closed, found.values.toList(), message, availability.snapshot(!closed, networks.isNotEmpty())))
     }
 
     private fun finishSearch(message: String = "") {
         if (closed) return
         close()
-        changed(DiscoveryState(false, found.values.toList(), message))
+        emit(message)
     }
 
     override fun close() {
         closed = true
         main.removeCallbacks(finish)
+        main.removeCallbacks(updateSaved)
         main.removeCallbacks(idleCheck)
         resolveTimeout?.let(main::removeCallbacks)
         if (Build.VERSION.SDK_INT >= 34) resolving?.let { runCatching { nsd.stopServiceResolution(it) } }

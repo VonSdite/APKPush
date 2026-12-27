@@ -50,7 +50,7 @@ class TvRemote(private val session: AdbSession) {
         if (result.exitCode != 0) throw PushFailure("REMOTE_CLEANUP", "临时 APK 尚未清理，下次连接此设备时会重试")
     }
 
-    fun launch(packageName: String, userId: Int, isTelevision: Boolean = false) {
+    fun launch(packageName: String, userId: Int, isTelevision: Boolean = false, restart: Boolean = false) {
         InputRules.packageName(packageName)
         require(userId >= 0) { "Invalid Android user identifier" }
         val categories = listOf("android.intent.category.LAUNCHER", "android.intent.category.LEANBACK_LAUNCHER")
@@ -59,7 +59,8 @@ class TvRemote(private val session: AdbSession) {
             val component = resolve.output.lineSequence().map(String::trim).lastOrNull {
                 Regex("${Regex.escape(packageName)}/[A-Za-z0-9_.$]+").matches(it)
             } ?: continue
-            val result = session.shell("am start --user $userId -n '$component'")
+            val start = if (restart) "am start -S" else "am start"
+            val result = session.shell("$start --user $userId -n '$component'")
             if (result.exitCode == 0 && !result.output.contains("Error:") && !result.output.contains("Exception")) return
             throw PushFailure("LAUNCH_FAILED", "设备未能打开应用：${result.output.trim().take(400)}")
         }

@@ -3,12 +3,9 @@ package dev.tvapkpush
 import android.app.Activity
 import android.content.Intent
 import android.content.pm.PackageManager
-import android.content.res.ColorStateList
 import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.Rect
-import android.graphics.drawable.GradientDrawable
-import android.graphics.drawable.RippleDrawable
 import android.net.Uri
 import android.os.Bundle
 import android.os.Build
@@ -24,6 +21,8 @@ import android.view.inputmethod.InputMethodManager
 import android.widget.*
 import com.aurora.gplayapi.model.App
 import dev.tvapkpush.core.ApkFile
+import dev.tvapkpush.install.LocalDevice
+import dev.tvapkpush.install.LocalInstallActivity
 import dev.tvapkpush.play.PlayRepository
 import dev.tvapkpush.play.PlayState
 import dev.tvapkpush.play.PlayController
@@ -42,10 +41,12 @@ class PlayPage(
     private val onStateChange: () -> Unit,
     private val controller: PlayController = (activity.application as PushApplication).play,
 ) {
+    private val ui = AppUi(activity)
     val view = FrameLayout(activity)
     private val context get() = activity
     private val resources get() = activity.resources
     private val push get() = (activity.application as PushApplication).controller
+    private var localDevice = LocalDevice.read(activity)
     private val icons get() = (activity.application as PushApplication).icons
     private val ink = AppPalette.INK
     private val secondary = AppPalette.SECONDARY
@@ -67,6 +68,7 @@ class PlayPage(
     private lateinit var cancel: Button
     private lateinit var taskArea: LinearLayout
     private lateinit var queueSummary: LinearLayout
+    private lateinit var libraryQueue: Button
     private lateinit var queueMessage: TextView
     private val taskRows = linkedMapOf<String, DownloadRow>()
     private lateinit var rows: LinearLayout
@@ -102,6 +104,7 @@ class PlayPage(
     }
 
     fun start() {
+        localDevice = LocalDevice.read(activity)
         controller.listener = ::render
         render(controller.state)
     }
@@ -157,42 +160,36 @@ class PlayPage(
 
     private fun buildScreen() {
         val root = column().apply {
-            setPadding(dp(24), dp(8), dp(24), dp(24))
+            setPadding(dp(24), dp(12), dp(24), dp(24))
             isFocusableInTouchMode = true
         }
-        val header = row()
-        googleTab = button("Google Play") { local = false; render(controller.state) }.apply {
-            contentDescription = "搜索分类"
-            textSize = 19f
-            gravity = Gravity.START or Gravity.CENTER_VERTICAL
-            setPadding(0, dp(10), dp(12), dp(10))
+        val header = ui.header("应用", "应用选项", action = ::showMenu)
+        val sections = row().apply {
+            background = rounded(AppPalette.SURFACE, 14)
+            setPadding(dp(3), dp(3), dp(3), dp(3))
         }
-        localTab = button("已下载") { showLibrary() }.apply {
-            contentDescription = "下载分类"
-            textSize = 19f
-            gravity = Gravity.START or Gravity.CENTER_VERTICAL
-            setPadding(dp(12), dp(10), dp(12), dp(10))
-        }
-        if (resources.configuration.fontScale > 1.3f) {
-            header.addView(googleTab, LinearLayout.LayoutParams(0, -2, 1.5f))
-            header.addView(localTab, weight())
-        } else {
-            listOf(googleTab, localTab).forEach { tab ->
-                tab.minWidth = kotlin.math.ceil(tab.paint.measureText(tab.text.toString())).toInt() + tab.paddingLeft + tab.paddingRight
-                tab.minimumWidth = tab.minWidth
+        googleTab = button("Google Play") {
+            if (local) {
+                local = false
+                render(controller.state)
+                scroll.smoothScrollTo(0, 0)
             }
-            header.addView(googleTab)
-            header.addView(localTab)
-            header.addView(View(context), weight().apply { height = 0 })
+        }.apply { contentDescription = "搜索分类" }
+        localTab = button("已下载") { showLibrary() }.apply { contentDescription = "下载分类" }
+        listOf(googleTab, localTab).forEach { tab ->
+            tab.setPadding(dp(5), dp(8), dp(5), dp(8))
+            tab.minHeight = dp(38)
+            tab.minimumHeight = dp(38)
+            sections.addView(tab, weight().apply { height = -1 })
         }
-        header.addView(ImageButton(context).apply {
-            setImageDrawable(UiIcon(UiIcon.Kind.MORE, secondary))
-            setPadding(dp(11), dp(11), dp(11), dp(11))
-            background = ripple(Color.TRANSPARENT, 22)
-            contentDescription = "应用选项"
-            setOnClickListener { showMenu(it) }
-        }, LinearLayout.LayoutParams(dp(44), dp(44)))
-        root.addView(header, margin(bottom = 20))
+        if (resources.configuration.screenHeightDp < 480 && resources.configuration.screenWidthDp >= 540 &&
+            resources.configuration.fontScale <= 1.3f) {
+            header.addView(sections, 1, LinearLayout.LayoutParams(dp(280), -2).apply { marginEnd = dp(12) })
+            root.addView(header, margin(bottom = 12))
+        } else {
+            root.addView(header, margin(bottom = 12))
+            root.addView(sections, margin(bottom = 16))
+        }
 
         searchArea = column()
         val searchRow = row().apply { background = rounded(AppPalette.SURFACE, 12); setPadding(dp(14), 0, dp(4), 0) }
@@ -289,6 +286,12 @@ class PlayPage(
         rows.addView(searchList, margin())
         rows.addView(downloadList, margin())
         rows.addView(moreResults, margin())
+        libraryQueue = button("") { showLibrary(controller.state.tasks.firstOrNull()?.id) }.apply {
+            gravity = Gravity.START or Gravity.CENTER_VERTICAL
+            background = ripple(AppPalette.SURFACE, 12)
+            textSize = 13f
+        }
+        root.addView(libraryQueue, margin(bottom = 8))
         root.addView(rows, margin())
         root.addView(queueSummary, margin(top = 16))
         root.addView(taskArea, margin(top = 16))
@@ -310,7 +313,7 @@ class PlayPage(
                 render(controller.state)
             }
         }
-        deleteSelected = button("删除") { deleteSelection() }.apply { setTextColor(0xFFC83C46.toInt()) }
+        deleteSelected = button("删除") { deleteSelection() }.apply { setTextColor(AppPalette.DANGER) }
         selectionActions.addView(selectAll, weight())
         selectionActions.addView(deleteSelected, weight())
         selectionActions.addView(button("取消") { cancelSelection() }.apply { setTextColor(secondary) }, weight())
@@ -339,8 +342,8 @@ class PlayPage(
             openDownloadRow?.close(animated = false)
             googleTab.setTextColor(if (!local) ink else secondary)
             localTab.setTextColor(if (local) ink else secondary)
-            googleTab.textSize = if (!local) 19f else 17f
-            localTab.textSize = if (local) 19f else 17f
+            googleTab.background = ripple(if (local) Color.TRANSPARENT else Color.WHITE, 11)
+            localTab.background = ripple(if (local) Color.WHITE else Color.TRANSPARENT, 11)
             googleTab.typeface = Typeface.create(if (!local) "sans-serif-medium" else "sans-serif", Typeface.NORMAL)
             localTab.typeface = Typeface.create(if (local) "sans-serif-medium" else "sans-serif", Typeface.NORMAL)
             googleTab.isSelected = !local
@@ -351,7 +354,7 @@ class PlayPage(
         search.isEnabled = state.profiles.isNotEmpty()
         searchFeedback.visibility = visible(state.searching || state.searchError.isNotBlank())
         searchMessage.setTextIfChanged(if (state.searching) "正在搜索…" else state.searchError)
-        searchMessage.setTextColor(if (state.searchError.isNotBlank()) Color.rgb(173, 85, 0) else secondary)
+        searchMessage.setTextColor(if (state.searchError.isNotBlank()) AppPalette.WARNING else secondary)
         searchCancel.visibility = visible(state.searching)
         profileName.setTextIfChanged(state.profile?.let { if (it.id == "native") "本机" else it.name } ?: "正在读取")
         profileSelector.contentDescription = "下载机型：${profileName.text}"
@@ -365,7 +368,7 @@ class PlayPage(
         }
         wasLibraryBusy = state.libraryBusy
         message.setTextIfChanged(state.message)
-        message.setTextColor(if (state.error) Color.rgb(173, 85, 0) else ink)
+        message.setTextColor(if (state.error) AppPalette.WARNING else ink)
         cancel.visibility = visible(state.busy)
         val emptyLibrary = local && state.downloads.isEmpty() && state.tasks.isEmpty()
         val rowParams = rows.layoutParams as LinearLayout.LayoutParams
@@ -402,8 +405,8 @@ class PlayPage(
     }
 
     private fun renderTasks(tasks: List<DownloadTask>) {
-        val compact = !local && tasks.isNotEmpty()
-        queueSummary.visibility = visible(compact)
+        queueSummary.visibility = visible(!local && tasks.isNotEmpty())
+        libraryQueue.visibility = visible(local && tasks.isNotEmpty() && controller.state.downloads.isNotEmpty())
         val counts = listOf(
             tasks.count { it.phase.inFlight } to "下载中",
             tasks.count { it.phase == DownloadPhase.QUEUED } to "等待",
@@ -411,10 +414,19 @@ class PlayPage(
             tasks.count { it.phase.canRetry && it.phase != DownloadPhase.PAUSED } to "待重试",
         )
         queueMessage.setTextIfChanged(counts.filter { it.first > 0 }.joinToString(" · ") { "${it.first} 项${it.second}" }.ifBlank { "正在取消…" })
+        libraryQueue.setTextIfChanged("${queueMessage.text}    查看任务 ›")
         taskRows.keys.retainAll(tasks.map { it.id }.toSet())
         syncRows(taskArea, tasks.map { taskRows.getOrPut(it.id) { DownloadRow(it.id) }.view }, bottom = 24)
         tasks.forEach { taskRows.getValue(it.id).bind(it) }
         taskArea.visibility = visible(local && tasks.isNotEmpty())
+    }
+
+    private fun downloadButton() = DownloadButton(context).apply {
+        setOnClickListener {
+            val task = bound ?: return@setOnClickListener
+            if (task.phase.canPause) controller.pauseDownload(task.id)
+            else if (task.phase.canRetry) controller.retryDownload(task.id)
+        }
     }
 
     private inner class DownloadRow(private val taskId: String) {
@@ -422,46 +434,29 @@ class PlayPage(
         private val artwork = artwork()
         private val title = label("", 16, ink, true).apply { maxLines = 2; ellipsize = TextUtils.TruncateAt.END }
         private val detail = label("", 12, secondary).apply { maxLines = 3; fontFeatureSettings = "tnum" }
-        private val action = button("暂停") {
-            val task = controller.state.tasks.firstOrNull { it.id == taskId }
-            if (task?.phase?.canPause == true) controller.pauseDownload(taskId) else controller.retryDownload(taskId)
-        }
+        private val action = downloadButton()
         private val cancelTask = ImageButton(context).apply {
             setImageDrawable(UiIcon(UiIcon.Kind.CLOSE, secondary))
             setPadding(dp(14), dp(14), dp(14), dp(14))
             background = ripple(Color.TRANSPARENT, 22)
             setOnClickListener { controller.cancel(taskId) }
         }
-        private val progress = ProgressBar(context, null, android.R.attr.progressBarStyleHorizontal).apply {
-            max = 1000
-            progressTintList = ColorStateList.valueOf(blue)
-            indeterminateTintList = ColorStateList.valueOf(blue)
-        }
-
         init {
-            val heading = row()
-            heading.addView(artwork, LinearLayout.LayoutParams(dp(44), dp(44)).apply { marginEnd = dp(12) })
-            heading.addView(title, weight())
-            heading.addView(cancelTask, LinearLayout.LayoutParams(dp(44), dp(44)))
-            view.addView(heading, margin())
-            val controls = row()
-            controls.addView(detail, weight())
-            controls.addView(action)
-            view.addView(controls, margin(5))
-            view.addView(progress, LinearLayout.LayoutParams(-1, dp(3)))
+            val line = row()
+            line.addView(artwork, LinearLayout.LayoutParams(dp(44), dp(44)).apply { marginEnd = dp(12) })
+            val text = column()
+            text.addView(title)
+            text.addView(detail, margin(5))
+            line.addView(text, weight())
+            line.addView(action, LinearLayout.LayoutParams(dp(48), dp(48)))
+            line.addView(cancelTask, LinearLayout.LayoutParams(dp(44), dp(44)))
+            view.addView(line, margin())
         }
 
         fun bind(task: DownloadTask) {
             title.setTextIfChanged(task.label)
             icons.load(task.iconUrl, artwork)
-            action.setTextIfChanged(when {
-                task.phase == DownloadPhase.PAUSED -> "继续"
-                task.phase.canRetry -> "重试"
-                else -> "暂停"
-            })
-            action.contentDescription = "${action.text} ${task.label}"
-            action.visibility = visible(task.phase != DownloadPhase.CANCELLED)
-            action.isEnabled = task.phase.canPause || task.phase.canRetry
+            action.bind(task)
             cancelTask.contentDescription = "取消下载 ${task.label}"
             cancelTask.isEnabled = task.phase != DownloadPhase.CANCELLED
             val size = if (task.total > 0) "${task.bytes * 100 / task.total}% · ${MainActivity.size(task.bytes)} / ${MainActivity.size(task.total)}" else ""
@@ -470,10 +465,7 @@ class PlayPage(
                 size.isNotBlank() -> task.message + "\n" + size
                 else -> task.message
             })
-            detail.setTextColor(if (task.phase == DownloadPhase.FAILED) Color.rgb(173, 85, 0) else secondary)
-            progress.visibility = visible(task.phase.inFlight || task.total > 0)
-            progress.isIndeterminate = task.total <= 0
-            if (task.total > 0) progress.progress = (task.bytes * 1000 / task.total).toInt().coerceIn(0, 1000)
+            detail.setTextColor(if (task.phase == DownloadPhase.FAILED) AppPalette.WARNING else secondary)
         }
     }
 
@@ -493,6 +485,7 @@ class PlayPage(
         private val title = label("", 16, ink, true).apply { maxLines = 2; ellipsize = TextUtils.TruncateAt.END }
         private val developer = label("", 12, secondary).apply { maxLines = 1; ellipsize = TextUtils.TruncateAt.END }
         private val action = button("") { actOn(app) }.apply { minWidth = dp(84); minimumWidth = dp(84) }
+        private val transfer = downloadButton()
 
         init {
             view.addView(artwork, LinearLayout.LayoutParams(dp(44), dp(44)))
@@ -501,19 +494,25 @@ class PlayPage(
             text.addView(developer, margin(5))
             view.addView(text, weight().apply { marginStart = dp(12); marginEnd = dp(8) })
             view.addView(action)
+            view.addView(transfer, LinearLayout.LayoutParams(dp(48), dp(48)).apply {
+                marginStart = dp(18)
+                marginEnd = dp(18)
+            })
             view.setOnClickListener { showApp(app) }
         }
 
         fun bind(app: App, state: PlayState) {
             this.app = app
             title.setTextIfChanged(app.displayName.ifBlank { app.packageName })
-            developer.setTextIfChanged(app.developerName)
             icons.load(app.iconArtwork.url, artwork)
             val task = state.downloadTask(app.packageName)
+            developer.setTextIfChanged(if (task == null) app.developerName else taskLabel(task) +
+                if (task.total > 0) " · ${task.bytes * 100 / task.total}%" else "")
             val saved = state.savedApp(app.packageName)
             val update = saved?.let(state::updateFor)
+            transfer.bind(task)
+            action.visibility = visible(task == null)
             action.setTextIfChanged(when {
-                task != null -> taskLabel(task)
                 update != null -> "更新"
                 saved != null -> "推送"
                 app.isFree -> "获取"
@@ -521,7 +520,6 @@ class PlayPage(
             })
             action.contentDescription = "${action.text} ${title.text}"
             action.isEnabled = when {
-                task != null -> true
                 update != null -> !downloadBusy
                 saved != null -> !busy && !push.state.busy
                 else -> !downloadBusy && app.isFree
@@ -542,11 +540,13 @@ class PlayPage(
     }
 
     private inner class SavedRow(private var apk: ApkFile) {
-        private val tile = row().apply { background = ripple(Color.WHITE, 12); setPadding(0, dp(18), 0, dp(18)); isFocusable = true }
+        private val tile = row().apply { background = ripple(Color.WHITE, 12); setPadding(0, dp(12), 0, dp(12)); isFocusable = true }
         private val artwork = artwork()
         private val title = label("", 16, ink, true).apply { maxLines = 2; ellipsize = TextUtils.TruncateAt.END }
         private val detail = label("", 12, secondary)
-        private val send = button("推送") { select(apk) }
+        private val send = button("推送") { select(apk) }.apply { background = ripple(AppPalette.SURFACE, 22) }
+        private val installHere = LocalInstallActivity.link(activity, 13f) { LocalInstallActivity.open(activity, apk) }
+        private val transfer = downloadButton()
         private val update = button("更新") { requestDownload { controller.updateDownload(checkNotNull(apk.libraryId)) } }
         private val selection = ImageButton(context).apply {
             setPadding(dp(12), dp(12), dp(12), dp(12))
@@ -571,9 +571,13 @@ class PlayPage(
             val text = column()
             text.addView(title)
             text.addView(detail, margin(5))
+            text.addView(installHere, margin(top = 9).apply { width = -2 })
             tile.addView(text, weight().apply { marginEnd = dp(8) })
-            tile.addView(update)
-            tile.addView(send)
+            val actions = column().apply { gravity = Gravity.CENTER_HORIZONTAL }
+            actions.addView(transfer, LinearLayout.LayoutParams(dp(48), dp(48)))
+            actions.addView(update)
+            actions.addView(send)
+            tile.addView(actions)
             tile.addView(selection, LinearLayout.LayoutParams(dp(48), dp(48)))
             tile.setOnClickListener {
                 if (selecting) apk.libraryId?.let(::toggleSelection) else if (!busy) showDownload(apk)
@@ -596,14 +600,18 @@ class PlayPage(
             detail.setTextIfChanged("${apk.versionName} · ${MainActivity.size(apk.size)}")
             icons.load(apk.iconFile, artwork)
             val task = state.downloadTask(apk.packageName, state.profileFor(apk))
-            update.visibility = visible(!selecting && (state.updateFor(apk) != null || task != null))
-            update.setTextIfChanged(task?.let(::taskLabel) ?: "更新")
+            transfer.bind(task.takeUnless { selecting })
+            update.visibility = visible(!selecting && state.updateFor(apk) != null && task == null)
             update.contentDescription = "${update.text} ${apk.label}"
             update.isEnabled = !downloadBusy && task == null
             update.alpha = if (update.isEnabled) 1f else .4f
             send.isEnabled = !busy && !push.state.busy
             send.alpha = if (send.isEnabled) 1f else .4f
             send.visibility = visible(!selecting)
+            installHere.contentDescription = "安装到本机 ${apk.label}"
+            installHere.visibility = visible(!selecting && !localDevice.check(apk).blocked)
+            installHere.isEnabled = send.isEnabled
+            installHere.alpha = send.alpha
             selection.visibility = visible(selecting)
             selection.isEnabled = !busy && !push.state.busy
             val checked = apk.libraryId in selectedDownloads
@@ -712,22 +720,8 @@ class PlayPage(
                 } else false
             }
         }
-        val clear = ImageButton(context).apply {
-            setImageDrawable(UiIcon(UiIcon.Kind.CLOSE, secondary))
-            setPadding(dp(14), dp(14), dp(14), dp(14))
-            background = ripple(Color.TRANSPARENT, 22)
-            contentDescription = "清除机型搜索"
-            visibility = View.GONE
-            setOnClickListener { filter.text.clear(); filter.requestFocus() }
-        }
         AppSheet.show(activity, "下载机型", expanded = true, fixedContent = { header, _ ->
-            header.addView(row().apply {
-                background = rounded(AppPalette.SURFACE, 12)
-                setPadding(dp(14), 0, dp(4), 0)
-                addView(icon(UiIcon.Kind.SEARCH, secondary), LinearLayout.LayoutParams(dp(18), dp(18)).apply { marginEnd = dp(10) })
-                addView(filter, weight())
-                addView(clear, LinearLayout.LayoutParams(dp(44), dp(44)))
-            }, margin(bottom = 12))
+            header.addView(ui.searchBox(filter, "清除机型搜索"), margin(bottom = 12))
         }) { body, dialog ->
             val rows = profiles.associateWith { profile ->
                 row().apply {
@@ -758,7 +752,6 @@ class PlayPage(
                     val matches = filterProfiles(profiles, text?.toString().orEmpty()).toSet()
                     rows.forEach { (profile, row) -> row.visibility = visible(profile in matches) }
                     empty.visibility = visible(matches.isEmpty())
-                    clear.visibility = visible(!text.isNullOrEmpty())
                     (body.parent as? ScrollView)?.scrollTo(0, 0)
                 }
             })
@@ -806,11 +799,15 @@ class PlayPage(
             AppSheet.details(body, "版本" to apk.versionName, "大小" to "${MainActivity.size(apk.size)} · ${apk.files.size} 个 APK",
                 "包名" to apk.packageName, "下载机型" to apk.downloadProfile,
                 "保存位置" to apk.downloadLocation.ifBlank { "等待保存到 Download/APK Push" })
-            AppSheet.action(body, "安装到本机") {
-                dialog.dismiss()
-                activity.startActivity(Intent(activity, dev.tvapkpush.install.LocalInstallActivity::class.java)
-                    .putExtra("library", apk.libraryId).putExtra("label", apk.label))
-            }.apply { isEnabled = !busy && !push.state.busy; alpha = if (isEnabled) 1f else .4f }
+            val check = LocalDevice.read(activity).check(apk)
+            AppSheet.details(body, "本机安装" to check.message)
+            if (!check.blocked) {
+                val install = LocalInstallActivity.link(activity, 16f) {
+                    dialog.dismiss()
+                    LocalInstallActivity.open(activity, apk)
+                }.apply { isEnabled = !busy && !push.state.busy; alpha = if (isEnabled) 1f else .4f }
+                body.addView(install, margin(top = 8, bottom = 8).apply { width = -2; gravity = Gravity.CENTER_HORIZONTAL })
+            }
         }
     }
 
@@ -854,7 +851,8 @@ class PlayPage(
                 "搜索与下载" to "无需登录，支持免费应用。手机需要能访问 Google 服务。",
                 "选择机型" to "机型决定安装包的系统版本与架构。向电视推送时，选择相符的电视配置。",
                 "保存位置" to "下载完成后保存在 Download/APK Push，文件管理器可直接查看。独立包为 .apk，拆分包为 .apks。卸载 APK Push 后文件仍保留，可在已下载列表左滑删除。",
-                "本机安装" to "在已下载列表打开应用，点击安装到本机，再按系统提示确认。拆分 APK 会整组安装。给当前手机安装时，下载机型请选择本机。",
+                "本机安装" to "在已下载列表点击“安装到本机”，按系统提示确认。下载详情可查看本机检查结果。拆分 APK 会整组安装。给当前手机安装时，下载机型请选择本机。",
+                "下载进度" to "圆环显示下载进度。点方块暂停，点三角继续。点任务旁的 × 取消下载并删除未完成文件。",
                 "后台与恢复" to "下载可在后台和锁屏时继续。暂停会保留进度，点击继续恢复。断网或异常退出后，需手动点击重试。取消会删除未完成文件。",
                 "下载队列" to "最多同时下载 3 个应用，其余按加入顺序等待。每项可单独暂停、继续或取消。暂停和失败不占用下载名额，改变机型只影响新加入的任务。",
                 "检查更新" to "联网打开应用时按原下载机型检查版本，也可从菜单手动检查。有新版时显示更新，点击后加入下载队列；旧安装包保留。",
@@ -874,29 +872,16 @@ class PlayPage(
 
     private fun TextView.setTextIfChanged(value: String) { if (text.toString() != value) text = value }
 
-    private fun icon(kind: UiIcon.Kind, color: Int) = ImageView(context).apply {
-        setImageDrawable(UiIcon(kind, color))
-        importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
-    }
-    private fun column() = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
-    private fun row() = LinearLayout(context).apply { gravity = Gravity.CENTER_VERTICAL }
-    private fun label(value: String, size: Int, color: Int, medium: Boolean = false) = TextView(context).apply {
-        text = value; textSize = size.toFloat(); setTextColor(color)
-        typeface = Typeface.create(if (medium) "sans-serif-medium" else "sans-serif", Typeface.NORMAL)
-        includeFontPadding = false
-    }
-    private fun button(title: String, action: () -> Unit) = Button(context).apply {
-        text = title; textSize = 15f; isAllCaps = false; setTextColor(blue)
-        typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
-        minHeight = dp(44); minimumHeight = dp(44); minWidth = dp(44); minimumWidth = dp(44)
-        setPadding(dp(14), dp(10), dp(14), dp(10)); background = ripple(Color.TRANSPARENT, 12)
-        stateListAnimator = null; setOnClickListener { action() }
-    }
-    private fun dp(value: Int) = (value * resources.displayMetrics.density).toInt()
-    private fun rounded(color: Int, radius: Int) = GradientDrawable().apply { setColor(color); cornerRadius = dp(radius).toFloat() }
-    private fun ripple(color: Int, radius: Int) = RippleDrawable(ColorStateList.valueOf(0x18007AFF), rounded(color, radius), rounded(Color.WHITE, radius))
-    private fun margin(top: Int = 0, bottom: Int = 0) = LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(top); bottomMargin = dp(bottom) }
-    private fun weight() = LinearLayout.LayoutParams(0, -2, 1f)
+    private fun icon(kind: UiIcon.Kind, color: Int) = ui.icon(kind, color)
+    private fun column() = ui.column()
+    private fun row() = ui.row()
+    private fun label(value: String, size: Int, color: Int, medium: Boolean = false) = ui.label(value, size, color, medium)
+    private fun button(title: String, action: () -> Unit) = ui.button(title, action = action)
+    private fun dp(value: Int) = ui.dp(value)
+    private fun rounded(color: Int, radius: Int) = ui.rounded(color, radius)
+    private fun ripple(color: Int, radius: Int) = ui.ripple(color, radius)
+    private fun margin(top: Int = 0, bottom: Int = 0) = ui.margin(top, bottom)
+    private fun weight() = ui.weight()
     private fun visible(value: Boolean) = if (value) View.VISIBLE else View.GONE
 
 }

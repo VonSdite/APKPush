@@ -45,11 +45,13 @@ object AppSheet {
         show(activity, title, expanded = false, content = content)
 
     fun show(activity: Activity, title: String, expanded: Boolean,
-        fixedContent: ((LinearLayout, Dialog) -> Unit)? = null, content: (LinearLayout, Dialog) -> Unit): Dialog {
+        fixedContent: ((LinearLayout, Dialog) -> Unit)? = null, scrollBody: Boolean = true,
+        content: (LinearLayout, Dialog) -> Unit): Dialog {
         val dialog = SheetDialog(activity)
+        val compact = expanded && activity.resources.configuration.screenHeightDp < 480
         val root = LinearLayout(activity).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(activity, 24), dp(activity, 16), dp(activity, 24), dp(activity, 24))
+            setPadding(dp(activity, 24), dp(activity, if (compact) 4 else 16), dp(activity, 24), dp(activity, if (compact) 8 else 24))
             background = rounded(activity, Color.WHITE, 24)
         }
         val heading = LinearLayout(activity).apply { gravity = Gravity.CENTER_VERTICAL }
@@ -61,11 +63,11 @@ object AppSheet {
             contentDescription = "关闭$title"
             setOnClickListener { dialog.dismiss() }
         }, LinearLayout.LayoutParams(dp(activity, 44), dp(activity, 44)).apply { marginStart = dp(activity, 12) })
-        root.addView(heading, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(activity, 16) })
+        root.addView(heading, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(activity, if (compact) 4 else 16) })
         fixedContent?.invoke(root, dialog)
         val body = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
         content(body, dialog)
-        val scroll = ScrollView(activity).apply { isVerticalScrollBarEnabled = false; addView(body) }
+        val scroll = if (scrollBody) ScrollView(activity).apply { isVerticalScrollBarEnabled = false; addView(body) } else body
         root.addView(scroll, if (expanded) LinearLayout.LayoutParams(-1, 0, 1f) else LinearLayout.LayoutParams(-1, -2))
         dialog.setContentView(root)
         dialog.window?.apply {
@@ -79,13 +81,17 @@ object AppSheet {
         dialog.show()
         val width = minOf(activity.resources.displayMetrics.widthPixels, dp(activity, 560))
         val maximum = (activity.resources.displayMetrics.heightPixels * .88f).toInt()
+        if (expanded) {
+            dialog.window?.setLayout(width, maximum)
+            return dialog
+        }
         var previousHeight = -1
         fun resize() {
             val frame = Rect()
             root.getWindowVisibleDisplayFrame(frame)
             val available = if (frame.height() > 0) minOf(maximum, frame.height()) else maximum
             root.measure(View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY),
-                View.MeasureSpec.makeMeasureSpec(available, if (expanded) View.MeasureSpec.EXACTLY else View.MeasureSpec.AT_MOST))
+                View.MeasureSpec.makeMeasureSpec(available, View.MeasureSpec.AT_MOST))
             val height = minOf(root.measuredHeight, available)
             if (height != previousHeight) {
                 previousHeight = height
@@ -131,7 +137,7 @@ object AppSheet {
             isAllCaps = false
             textSize = 16f
             typeface = Typeface.create(if (primary) "sans-serif-medium" else "sans-serif", Typeface.NORMAL)
-            setTextColor(if (destructive) 0xFFC83C46.toInt() else if (title == "取消") AppPalette.SECONDARY else AppPalette.BLUE)
+            setTextColor(if (destructive) AppPalette.DANGER else if (title == "取消") AppPalette.SECONDARY else AppPalette.BLUE)
             minHeight = dp(context, 48)
             minimumHeight = minHeight
             setPadding(dp(context, 16), dp(context, 12), dp(context, 16), dp(context, 12))

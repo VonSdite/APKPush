@@ -2,7 +2,7 @@
 
 正式包使用 `release` 构建类型，`debuggable=false`，由独立发布密钥签名。开发调试包使用单独的 debug 密钥，两种签名不能直接互相覆盖安装。
 
-1.12.1 发布证书的 SHA-256 指纹为：
+1.14.0 发布证书的 SHA-256 指纹为：
 
 ```text
 699b16465797ca1483ae8cefa122e08568b0daa7969f4dc84244dfbf3c994bad
@@ -37,7 +37,7 @@ PowerShell 7：
 ./scripts/build.ps1 -Tasks @('testDebugUnitTest', 'lintRelease', 'packageReleaseApk')
 ```
 
-当前产物为 `artifacts/APK-Push-1.12.1-release.apk`。使用 Android SDK 的 `apksigner verify --verbose --print-certs` 验证签名，使用 `apkanalyzer manifest debuggable` 检查调试标记，并计算 SHA-256。
+当前产物为 `artifacts/APK-Push-1.14.0-release.apk`。使用 Android SDK 的 `apksigner verify --verbose --print-certs` 验证签名，使用 `apkanalyzer manifest debuggable` 检查调试标记，并计算 SHA-256。
 
 ## GitHub Release
 

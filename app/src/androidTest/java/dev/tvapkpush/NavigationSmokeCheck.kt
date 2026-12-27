@@ -40,6 +40,13 @@ object NavigationSmokeCheck {
                 find(current, "应用标签").performClick()
                 (find(current, "搜索应用") as EditText).setText("Fossify")
                 find(current, "下载分类").performClick()
+                find(current, "工具箱标签").performClick()
+                check(find(current, "工具箱标签").isSelected)
+                listOf("设备截屏", "文件传输", "应用管理", "进程管理", "实时日志", "手动命令").forEach { title ->
+                    val item = find(current, title)
+                    check(item.isShown && item.isClickable) { "Tool is unavailable: $title" }
+                }
+                check(views(current.window.decorView).filterIsInstance<Button>().any { it.isShown && it.text == "重启设备" })
                 find(current, "推送标签").performClick()
                 find(current, "应用标签").performClick()
                 check(find(current, "下载分类").isSelected) { "Library selection was lost during tab switching" }
