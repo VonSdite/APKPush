@@ -21,8 +21,8 @@ android {
         applicationId = "dev.tvapkpush"
         minSdk = 29
         targetSdk = 34
-        versionCode = 28
-        versionName = "1.14.0"
+        versionCode = 29
+        versionName = "1.15.0"
         testInstrumentationRunner = "dev.tvapkpush.DeviceSmokeRunner"
     }
 
@@ -70,7 +70,7 @@ tasks.register<Copy>("packageReleaseApk") {
     dependsOn("assembleRelease")
     from(layout.buildDirectory.file("outputs/apk/release/app-release.apk"))
     into(rootProject.layout.projectDirectory.dir("artifacts"))
-    rename { "APK-Push-1.14.0-release.apk" }
+    rename { "APK-Push-1.15.0-release.apk" }
 }
 
 kotlin { compilerOptions { jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17) } }
@@ -79,7 +79,7 @@ tasks.register<Copy>("packageDebugApk") {
     dependsOn("assembleDebug")
     from(layout.buildDirectory.file("outputs/apk/debug/app-debug.apk"))
     into(rootProject.layout.projectDirectory.dir("artifacts"))
-    rename { "APK-Push-1.14.0-debug.apk" }
+    rename { "APK-Push-1.15.0-debug.apk" }
 }
 
 val prepareDebugKeystore = tasks.register("prepareDebugKeystore") {

@@ -42,7 +42,9 @@ internal object RemoteFiles {
         return type to value
     }
 
-    fun list(input: InputStream): List<RemoteFile> {
+    private val commonFolders = listOf("Download", "Documents", "Pictures", "DCIM", "Movies", "Music")
+
+    fun list(input: InputStream, atRoot: Boolean = false): List<RemoteFile> {
         val files = mutableListOf<RemoteFile>()
         while (true) {
             val (type, mode) = header(input)
@@ -58,7 +60,10 @@ internal object RemoteFiles {
                 files.add(RemoteFile(name, kind == 0x4000, fields.int.toLong() and 0xffffffffL))
             }
         }
-        return files.sortedWith(compareByDescending<RemoteFile> { it.directory }.thenBy { it.name.lowercase() })
+        return files.sortedWith(compareByDescending<RemoteFile> { it.directory }.thenBy {
+            if (!atRoot || !it.directory) 0
+            else commonFolders.indexOf(it.name).takeIf { index -> index >= 0 } ?: commonFolders.size
+        }.thenBy { it.name.startsWith('.') }.thenBy(String.CASE_INSENSITIVE_ORDER) { it.name })
     }
 
     fun receive(input: InputStream, output: OutputStream, expected: Long, progress: (Long) -> Unit) {

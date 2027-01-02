@@ -1,17 +1,18 @@
 package dev.tvapkpush
 
-import android.net.Uri
+import android.graphics.Color
 import android.os.SystemClock
 import android.text.TextUtils
 import android.view.View
 import android.widget.ImageView
+import android.widget.LinearLayout
 import dev.tvapkpush.adb.RemoteFile
 import dev.tvapkpush.adb.RemoteFiles
 import dev.tvapkpush.core.JobControl
 import dev.tvapkpush.core.PushFailure
 import dev.tvapkpush.core.TvDevice
 
-internal class ToolFiles(private val ui: AppUi, private val link: ToolConnection) {
+internal class ToolFiles(private val ui: AppUi, private val link: DeviceConnection) {
     private val storage = ToolStorage(ui.activity.applicationContext)
     private val device = link.device
     private val status = ui.label("")
@@ -59,46 +60,54 @@ internal class ToolFiles(private val ui: AppUi, private val link: ToolConnection
             actions.addView(save, weight())
             options.addView(actions, margin(12))
             if (wide) panel(body, options, image)
-            dialog.setOnDismissListener { if (link.busy) link.disconnect() }
+            dialog.setOnDismissListener { link.cancelTask() }
             capture()
         }
     }
 
-    fun browse(pick: (TvDevice, String) -> Unit) = with(ui) {
-        AppSheet.show(activity, "文件传输", expanded = true, scrollBody = false) { body, dialog ->
-            var folder = RemoteFiles.ROOT
-            val path = label(folder, 14, AppPalette.INK, true).apply {
-                maxLines = 1
+    fun browse(pick: (TvDevice, String) -> Unit, start: String = RemoteFiles.ROOT) = with(ui) {
+        AppSheet.show(activity, "文件传输", expanded = true, scrollBody = false, grouped = true) { body, dialog ->
+            var folder = start
+            val path = label(folder, 15, AppPalette.INK, true).apply {
+                maxLines = 2
                 ellipsize = TextUtils.TruncateAt.START
             }
             val list = ToolList(ui)
-            val search = field("按文件名筛选")
-            val up = button("上一级") {}
-            val refresh = button("刷新") {}
-            val upload = button("发送文件", true) {
+            val search = field("搜索当前文件夹")
+            val up = iconButton(UiIcon.Kind.CHEVRON, "上一级") {}.apply { rotation = 180f }
+            val refresh = iconButton(UiIcon.Kind.RETRY, "刷新目录") {}
+            val upload = button("从本机上传文件", true) {
                 dialog.dismiss()
                 pick(device, folder)
-            }
-            if (wide || activity.resources.configuration.fontScale > 1.3f) {
-                listOf(up, refresh, upload).forEach { it.textSize = 13f; it.setPadding(dp(6), dp(8), dp(6), dp(8)) }
+            }.apply {
+                minimumHeight = dp(50)
+                textSize = 16f
+                setCompoundDrawablesRelative(UiIcon(UiIcon.Kind.UPLOAD, Color.WHITE).apply {
+                    setBounds(0, 0, dp(22), dp(22))
+                }, null, null, null)
+                setPadding(dp(18), dp(12), dp(40), dp(12))
             }
             val controls = row()
-            controls.addView(up)
-            controls.addView(refresh)
-            controls.addView(upload, weight().apply { marginStart = dp(8) })
+            controls.addView(up, LinearLayout.LayoutParams(dp(44), dp(44)))
+            val destination = column()
+            destination.addView(label(device.name, 12).apply { maxLines = 1; ellipsize = TextUtils.TruncateAt.END })
+            destination.addView(path, margin(3))
+            controls.addView(destination, weight())
+            controls.addView(refresh, LinearLayout.LayoutParams(dp(44), dp(44)))
             val options = column()
-            options.addView(label(target).apply { maxLines = 2; ellipsize = TextUtils.TruncateAt.END })
-            options.addView(path, margin(8))
-            options.addView(controls, margin(8, 10))
-            options.addView(searchBox(search, "清除文件筛选"))
-            options.addView(status, margin(10, 6))
+            options.addView(controls, margin(4, 10))
+            options.addView(searchBox(search, "清除文件筛选").apply { background = rounded(Color.WHITE, 12) })
+            options.addView(status, margin(10, 8).apply { marginStart = dp(10) })
+            if (wide) options.addView(upload, margin(8))
             panel(body, options, list.view)
+            if (!wide) body.addView(upload, margin(14))
             var files = emptyList<RemoteFile>()
             fun enabled(ready: Boolean) {
                 up.isEnabled = ready && folder != RemoteFiles.ROOT
-                up.alpha = if (up.isEnabled) 1f else .45f
+                up.visibility = if (folder == RemoteFiles.ROOT) View.GONE else View.VISIBLE
                 refresh.isEnabled = ready
                 upload.isEnabled = ready
+                upload.alpha = if (ready) 1f else .45f
                 list.view.isEnabled = ready
                 search.isEnabled = ready
             }
@@ -115,9 +124,9 @@ internal class ToolFiles(private val ui: AppUi, private val link: ToolConnection
             }
             fun download(file: RemoteFile, remotePath: String) {
                 if (file.size > RemoteFiles.LIMIT) { toast("文件超过 2 GiB"); return }
-                AppSheet.confirm(activity, "接收到本机？", "$target\n$remotePath\n${MainActivity.size(file.size)} · 保存到 Download/APK Push", "接收文件") {
+                AppSheet.confirm(activity, "下载到本机？", "$target\n$remotePath\n${MainActivity.size(file.size)} · 保存到 Download/APK Push", "确认下载") {
                     enabled(false)
-                    link.run("正在接收…", { status.text = it }, { status.text = it; enabled(true) }, { adb, token ->
+                    link.run("正在下载…", { status.text = it }, { status.text = it; enabled(true) }, { adb, token ->
                         storage.save(file.name, false, token) { output ->
                             adb.pullFile(remotePath, output, file.size, progress(token, file.size))
                         }
@@ -129,72 +138,26 @@ internal class ToolFiles(private val ui: AppUi, private val link: ToolConnection
             }
             watch(search) {
                 val query = search.text.toString().trim()
-                val matches = files.filter { it.name.contains(query, true) }
-                list.replace(matches.map { file ->
-                    ToolItem(file.name, if (file.directory) "文件夹  ›" else MainActivity.size(file.size)) {
+                val matches = if (query.isEmpty()) files else files.filter { it.name.contains(query, true) }
+                list.replace(matches.toolRows { file ->
+                    ToolItem(file.name, if (file.directory) "" else MainActivity.size(file.size),
+                        if (file.directory) UiIcon.Kind.FOLDER else UiIcon.Kind.FILE) {
                         try {
                             val child = RemoteFiles.child(folder, file.name)
                             if (file.directory) load(child) else download(file, child)
                         } catch (error: PushFailure) { status.text = error.userMessage }
                     }
                 })
-                status.text = if (matches.isEmpty()) "未找到可读取的文件" else "${matches.size} 项 · 点击文件接收到本机"
+                status.text = when {
+                    matches.isEmpty() && query.isEmpty() -> "文件夹为空，可从本机上传"
+                    matches.isEmpty() -> "没有匹配的文件"
+                    else -> "设备文件 · ${matches.size} 项"
+                }
             }
             up.setOnClickListener { load(folder.substringBeforeLast('/')) }
             refresh.setOnClickListener { load(folder) }
-            dialog.setOnDismissListener { if (link.busy) link.disconnect() }
+            dialog.setOnDismissListener { link.cancelTask() }
             load(folder)
-        }
-    }
-
-    fun confirmUpload(folder: String, uri: Uri) = with(ui) {
-        AppSheet.show(activity, "发送到设备") { body, dialog ->
-            AppSheet.message(body, "$target\n$folder")
-            val name = field("文件名")
-            body.addView(name)
-            body.addView(status, margin(10))
-            var selection: ToolStorage.Selection? = null
-            val send = AppSheet.action(body, "确认发送", primary = true) {}.apply { isEnabled = false }
-            status.text = "正在读取文件信息…"
-            Thread({
-                val result = runCatching { storage.describe(uri) }
-                activity.runOnUiThread {
-                    if (!dialog.isShowing) return@runOnUiThread
-                    val file = result.getOrNull()
-                    if (file == null) status.text = "无法读取文件，请重新选择"
-                    else if ((file.size ?: 0L) > RemoteFiles.LIMIT) status.text = "文件超过 2 GiB"
-                    else {
-                        selection = file
-                        name.setText(file.name)
-                        status.text = (file.size?.let { MainActivity.size(it) + " · " } ?: "") + "保留设备已有的同名文件"
-                        send.isEnabled = true
-                    }
-                }
-            }, "tool-file-info").start()
-            send.setOnClickListener {
-                val file = selection ?: return@setOnClickListener
-                val value = name.text.toString().trim()
-                val remote = try { RemoteFiles.child(folder, value) } catch (error: PushFailure) {
-                    name.error = error.userMessage
-                    return@setOnClickListener
-                }
-                name.isEnabled = false
-                send.isEnabled = false
-                link.run("正在发送…", { status.text = it }, {
-                    status.text = it
-                    send.isEnabled = true
-                    name.isEnabled = true
-                }, { adb, token ->
-                    storage.read(uri, token) { input ->
-                        adb.uploadFile(folder, value, input, file.size, progress(token, file.size))
-                    }
-                }) {
-                    status.text = "已发送到 $remote"
-                    send.visibility = View.GONE
-                }
-            }
-            AppSheet.action(body, "关闭") { dialog.dismiss() }
-            dialog.setOnDismissListener { if (link.busy) link.disconnect() }
         }
     }
 

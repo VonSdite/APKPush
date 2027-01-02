@@ -94,6 +94,8 @@ class PushFailure(val code: String, val userMessage: String, cause: Throwable? =
     IOException(code, cause)
 
 object InputRules {
+    private val packagePattern = Regex("[A-Za-z][A-Za-z0-9_]*(\\.[A-Za-z][A-Za-z0-9_]*)+")
+
     fun host(value: String): String {
         val host = value.trim().removeSurrounding("[", "]")
         val valid = if (host.contains(':')) {
@@ -114,7 +116,7 @@ object InputRules {
         ?: throw PushFailure("INVALID_PORT", "端口应为 1–65535 之间的数字")
 
     fun packageName(value: String): String {
-        if (value.length > 255 || !Regex("[A-Za-z][A-Za-z0-9_]*(\\.[A-Za-z][A-Za-z0-9_]*)+").matches(value)) {
+        if (value.length > 255 || !packagePattern.matches(value)) {
             throw PushFailure("INVALID_PACKAGE", "APK 的包名无效")
         }
         return value

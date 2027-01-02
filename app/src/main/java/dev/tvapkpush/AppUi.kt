@@ -59,6 +59,38 @@ internal class AppUi(val activity: Activity) {
         importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
     }
 
+    fun tile(kind: UiIcon.Kind, color: Int) = icon(kind, Color.WHITE).apply {
+        setPadding(dp(5), dp(5), dp(5), dp(5))
+        background = rounded(color, 8)
+        layoutParams = LinearLayout.LayoutParams(dp(30), dp(30))
+    }
+
+    fun insetGroup() = column().apply {
+        background = rounded(Color.WHITE, 16)
+        clipToOutline = true
+    }
+
+    fun separator(group: LinearLayout, start: Int = 56) {
+        if (group.childCount == 0) return
+        group.addView(View(activity).apply { setBackgroundColor(AppPalette.LINE) },
+            margin().apply { height = 1; marginStart = dp(start) })
+    }
+
+    fun menuAction(group: LinearLayout, title: String, kind: UiIcon.Kind, destructive: Boolean = false, action: () -> Unit) {
+        separator(group)
+        val color = if (destructive) AppPalette.DANGER else AppPalette.BLUE
+        group.addView(button(title, action = action).apply {
+            setTextColor(if (destructive) color else AppPalette.INK)
+            textSize = 16f
+            gravity = Gravity.START or Gravity.CENTER_VERTICAL
+            minimumHeight = dp(50)
+            setPadding(dp(16), dp(10), dp(16), dp(10))
+            background = ripple(radius = 0)
+            compoundDrawablePadding = dp(18)
+            setCompoundDrawablesRelative(UiIcon(kind, color).apply { setBounds(0, 0, dp(22), dp(22)) }, null, null, null)
+        }, margin())
+    }
+
     fun iconButton(kind: UiIcon.Kind, description: String, action: (View) -> Unit) = ImageButton(activity).apply {
         setImageDrawable(UiIcon(kind, AppPalette.SECONDARY))
         setPadding(dp(11), dp(11), dp(11), dp(11))
@@ -97,6 +129,28 @@ internal class AppUi(val activity: Activity) {
         minimumWidth = dp(44)
         background = ripple(if (primary) AppPalette.BLUE else Color.TRANSPARENT)
         setOnClickListener { action() }
+    }
+
+    fun segments(vararg titles: String, select: (Int) -> Unit) = row().apply {
+        background = rounded(AppPalette.LINE, 10)
+        setPadding(dp(3), dp(3), dp(3), dp(3))
+        fun mark(selected: Int) {
+            for (index in 0 until childCount) {
+                val option = getChildAt(index) as Button
+                option.isSelected = index == selected
+                option.setTextColor(if (option.isSelected) AppPalette.INK else AppPalette.SECONDARY)
+                option.background = ripple(if (option.isSelected) Color.WHITE else Color.TRANSPARENT, 8)
+            }
+        }
+        titles.forEachIndexed { index, title ->
+            addView(button(title) { mark(index); select(index) }.apply {
+                textSize = 14f
+                setPadding(dp(4), dp(6), dp(4), dp(6))
+                minimumHeight = dp(34)
+                minHeight = dp(34)
+            }, weight())
+        }
+        mark(0)
     }
 
     fun field(placeholder: String) = EditText(activity).apply {

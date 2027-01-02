@@ -5,7 +5,7 @@ import android.os.Handler
 import android.os.Looper
 import android.widget.ScrollView
 
-internal class LogViewer(private val ui: AppUi, private val link: ToolConnection) {
+internal class LogViewer(private val ui: AppUi, private val link: DeviceConnection) {
     private val buffer = StringBuilder()
     private val main = Handler(Looper.getMainLooper())
     private val filter = ui.field("筛选日志内容")
@@ -76,7 +76,7 @@ internal class LogViewer(private val ui: AppUi, private val link: ToolConnection
                     }
                 }
             }
-        }) {
+        }, reconnect = true) {
             stop()
             status.text = "设备已结束日志输出"
         }
@@ -85,7 +85,7 @@ internal class LogViewer(private val ui: AppUi, private val link: ToolConnection
     private fun stop() {
         generation++
         main.removeCallbacks(refresh)
-        if (link.busy) link.disconnect()
+        link.cancelTask(restore = true)
         display()
         toggle.text = "继续"
         status.text = "已暂停 · 继续时重新读取最近 100 条"

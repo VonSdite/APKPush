@@ -13,8 +13,6 @@ import android.graphics.Path
 import android.net.Uri
 import android.os.Bundle
 import android.text.InputType
-import android.text.Editable
-import android.text.TextWatcher
 import android.text.TextUtils
 import android.view.Gravity
 import android.view.View
@@ -25,10 +23,6 @@ import dev.tvapkpush.core.InputRules
 import dev.tvapkpush.core.ApkFile
 import dev.tvapkpush.core.Stage
 import dev.tvapkpush.core.TvDevice
-import dev.tvapkpush.discovery.DeviceDiscovery
-import dev.tvapkpush.discovery.DiscoveredDevice
-import dev.tvapkpush.discovery.DiscoveryState
-import dev.tvapkpush.discovery.Availability
 import dev.tvapkpush.install.LocalDevice
 import dev.tvapkpush.install.LocalInstallActivity
 import java.util.Locale
@@ -45,9 +39,7 @@ class MainActivity : Activity() {
     private val green = AppPalette.SUCCESS
     private val warning = AppPalette.WARNING
 
-    private lateinit var deviceRow: LinearLayout
-    private lateinit var deviceName: TextView
-    private lateinit var deviceAddress: TextView
+    private lateinit var deviceCard: DeviceCard
     private lateinit var fileRow: LinearLayout
     private lateinit var fileIcon: ImageView
     private val iconWorker = Executors.newSingleThreadExecutor { Thread(it, "apk-icon") }
@@ -67,7 +59,7 @@ class MainActivity : Activity() {
     private lateinit var progressText: TextView
     private lateinit var primary: Button
     private var moreMenu: PopupWindow? = null
-    private var devicePicker: Dialog? = null
+    private var devicePicker: DevicePicker? = null
     private lateinit var pages: FrameLayout
     private lateinit var pushPage: LinearLayout
     private lateinit var pushScroll: ScrollView
@@ -100,7 +92,9 @@ class MainActivity : Activity() {
         super.onStart()
         localDevice = LocalDevice.read(this)
         started = true
+        controller.connectionChanged = ::renderConnection
         controller.listener = ::render
+        controller.connection?.foreground()
         render(controller.state)
         playPage?.start()
         (application as PushApplication).play.enterForeground()
@@ -111,9 +105,12 @@ class MainActivity : Activity() {
         devicePicker?.dismiss()
         started = false
         controller.listener = null
-        if (!isChangingConfigurations && controller.state.busy) controller.cancel()
+        controller.connectionChanged = null
+        if (!isChangingConfigurations) {
+            if (controller.state.busy) controller.cancel()
+            controller.connection?.background(isFinishing)
+        }
         playPage?.stop(isChangingConfigurations)
-        toolbox?.stop()
         if (!isChangingConfigurations) (application as PushApplication).play.leaveForeground()
         window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         super.onStop()
@@ -122,7 +119,6 @@ class MainActivity : Activity() {
     override fun onDestroy() {
         iconWorker.shutdownNow()
         playPage?.destroy()
-        toolbox?.destroy()
         super.onDestroy()
     }
 
@@ -154,10 +150,10 @@ class MainActivity : Activity() {
         if (requestCode == PICK_TOOL_FILE) {
             val target = fileDestination ?: return
             fileDestination = null
-            if (resultCode == RESULT_OK && currentPage == Page.TOOLS) data?.data?.let {
-                toolbox?.receiveSelection(it, target.getString("folder").orEmpty(), target.getString("device").orEmpty(),
-                    target.getString("address").orEmpty())
-            }
+            if (currentPage != Page.TOOLS) return
+            val files = if (resultCode == RESULT_OK) data?.toolFileUris().orEmpty() else emptyList()
+            toolbox?.receiveSelection(files, target.getString("folder").orEmpty(), target.getString("device").orEmpty(),
+                target.getString("address").orEmpty())
         }
     }
 
@@ -168,16 +164,23 @@ class MainActivity : Activity() {
             putString("address", device.address)
             putString("folder", folder)
         }
-        try {
-            startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
-                addCategory(Intent.CATEGORY_OPENABLE)
-                type = "*/*"
-                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-            }, PICK_TOOL_FILE)
-        } catch (_: Exception) {
-            fileDestination = null
-            Toast.makeText(this, "无法打开文件选择器", Toast.LENGTH_SHORT).show()
+        for (action in listOf(Intent.ACTION_OPEN_DOCUMENT, Intent.ACTION_GET_CONTENT)) {
+            try {
+                startActivityForResult(Intent(action).apply {
+                    addCategory(Intent.CATEGORY_OPENABLE)
+                    type = "*/*"
+                    putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                }, PICK_TOOL_FILE)
+                return
+            } catch (_: android.content.ActivityNotFoundException) {
+                continue
+            } catch (_: SecurityException) {
+                continue
+            }
         }
+        fileDestination = null
+        ui.toast("无法打开文件选择器，请检查本机文件管理应用")
     }
 
     private fun handleIncoming(intent: Intent) {
@@ -281,26 +284,8 @@ class MainActivity : Activity() {
 
         val destination = column()
         selection.addView(destination, if (wide) weight() else margin())
-        deviceRow = row().apply {
-            minimumHeight = dp(92)
-            setPadding(dp(18), dp(18), dp(18), dp(18))
-            background = ripple(AppPalette.SURFACE, 22)
-            isFocusable = true
-            setOnClickListener { selectDevice() }
-        }
-        deviceRow.addView(icon(UiIcon.Kind.DEVICES, ink).apply {
-            setPadding(dp(10), dp(10), dp(10), dp(10))
-            background = rounded(Color.WHITE, 14)
-        }, LinearLayout.LayoutParams(dp(48), dp(48)).apply { marginEnd = dp(14) })
-        val deviceText = column()
-        deviceText.addView(label("安装到", 12, secondary), margin(bottom = 6))
-        deviceName = label("选择设备", 17, ink, true).apply { maxLines = 2; ellipsize = TextUtils.TruncateAt.END }
-        deviceAddress = label("", 12, secondary).apply { singleLine(); fontFeatureSettings = "tnum" }
-        deviceText.addView(deviceName)
-        deviceText.addView(deviceAddress, margin(top = 6))
-        deviceRow.addView(deviceText, weight().apply { marginEnd = dp(10) })
-        deviceRow.addView(icon(UiIcon.Kind.CHEVRON, secondary), LinearLayout.LayoutParams(dp(16), dp(16)))
-        destination.addView(deviceRow, margin())
+        deviceCard = DeviceCard(ui, ::selectDevice)
+        destination.addView(deviceCard.view, margin())
 
         statusCard = column().apply { setPadding(dp(4), dp(16), dp(4), dp(4)) }
         val statusHeader = row()
@@ -367,7 +352,6 @@ class MainActivity : Activity() {
         val apps = page == Page.APPS
         val tools = page == Page.TOOLS
         if (!apps) playPage?.cancelSelection()
-        if (!tools && currentPage == Page.TOOLS) toolbox?.stop()
         (getSystemService(INPUT_METHOD_SERVICE) as InputMethodManager).hideSoftInputFromWindow(pages.windowToken, 0)
         currentFocus?.clearFocus()
         if (apps && playPage == null) {
@@ -380,7 +364,7 @@ class MainActivity : Activity() {
         if (tools && toolbox == null) {
             toolbox = ToolboxPage(this, ::selectDevice, ::pickToolFile).also {
                 pages.addView(it.view, FrameLayout.LayoutParams(-1, -1))
-                it.bind(controller.state)
+                it.bind(controller.connection, controller.state.busy)
             }
         }
         currentPage = page
@@ -409,21 +393,23 @@ class MainActivity : Activity() {
         else window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
     }
 
-    private fun render(state: ScreenState) {
-        val device = state.device
-        deviceName.text = device?.name ?: "选择设备"
-        deviceName.setTextColor(if (device == null) blue else ink)
-        deviceAddress.text = device?.let {
-            it.address + when {
-                state.hasPending -> " · 待核对"
-                state.tvInfo != null -> " · 曾连接"
-                else -> ""
-            }
-        }.orEmpty()
-        deviceAddress.visibility = visible(device != null)
-        toolbox?.bind(state)
-        deviceRow.contentDescription = if (device == null) "选择设备" else "选择设备，${device.name}，${device.address}"
+    private fun renderConnection() {
+        val state = controller.state
+        val link = controller.connection
+        deviceCard.bind(link, state.busy, state.hasPending)
+        toolbox?.bind(link, state.busy)
+        devicePicker?.render()
+        if (!state.busy) {
+            val ready = link?.busy != true && (state.decision != null || state.hasPending || state.installed != null ||
+                (link != null && state.apk != null))
+            primary.isEnabled = ready
+            primary.background = ripple(if (ready) blue else AppPalette.SURFACE, 18)
+            primary.setTextColor(if (ready) Color.WHITE else secondary)
+        }
+    }
 
+    private fun render(state: ScreenState) {
+        renderConnection()
         val apk = state.apk
         fileTitle.text = apk?.label ?: "选择安装包"
         fileSubtitle.text = apk?.let { "${it.versionName} · ${size(it.size)}" } ?: "从文件或下载库选择"
@@ -475,7 +461,6 @@ class MainActivity : Activity() {
         } else ""
         progressText.visibility = visible(transfer && state.busy)
 
-        enable(deviceRow, !state.busy)
         enable(fileRow, !state.busy)
         val stopping = state.busy && state.progress.message.startsWith("正在停止")
         primary.text = when {
@@ -486,10 +471,11 @@ class MainActivity : Activity() {
             state.installed != null -> "在设备上打开"
             else -> "推送并安装"
         }
-        val actionable = state.busy || state.decision != null || state.hasPending || state.installed != null || (device != null && apk != null)
-        primary.background = ripple(if (state.busy || !actionable) AppPalette.SURFACE else blue, 18)
-        primary.setTextColor(if (state.busy) blue else if (actionable) Color.WHITE else secondary)
-        primary.isEnabled = actionable && !stopping
+        if (state.busy) {
+            primary.background = ripple(AppPalette.SURFACE, 18)
+            primary.setTextColor(blue)
+            primary.isEnabled = !stopping
+        }
         playPage?.refreshPushState()
         updateKeepScreenOn()
     }
@@ -541,10 +527,10 @@ class MainActivity : Activity() {
             state.busy -> controller.cancel()
             state.decision != null -> sheet("核对安装结果") { body, dialog ->
                 AppSheet.message(body, "先查看目标设备的安装提示。确认安装结束后，可以清理记录并重新安装。")
-                AppSheet.action(body, "重新核对", primary = true) { dialog.dismiss(); controller.connect() }
+                AppSheet.action(body, "重新核对", primary = true) { dialog.dismiss(); controller.checkPending() }
                 AppSheet.action(body, "安装已结束，清理记录") { dialog.dismiss(); controller.acknowledge() }
             }
-            state.hasPending -> controller.connect()
+            state.hasPending -> controller.checkPending()
             state.installed != null -> controller.launch()
             state.device == null -> selectDevice()
             state.apk == null -> chooseApk()
@@ -593,196 +579,27 @@ class MainActivity : Activity() {
 
     private fun selectDevice() {
         devicePicker?.dismiss()
-        val saved = controller.state.devices
-        AppSheet.show(this, "选择设备", expanded = true, scrollBody = false) { body, dialog ->
-            devicePicker = dialog
-            val adapter = DeviceAdapter(dialog)
-            val search = ui.field("搜索名称或 IP")
-            val field = ui.searchBox(search, "清除设备搜索").apply {
-                visibility = visible(saved.size >= 6)
-            }
-            val tools = row()
-            val inline = resources.configuration.screenWidthDp >= 540 && resources.configuration.fontScale <= 1.3f
-            if (inline) tools.addView(field, weight().apply { marginEnd = dp(6) })
-            else body.addView(field, margin(bottom = 4))
-            val online = CheckBox(this).apply {
-                text = "只看可达"
-                textSize = 13f
-                setTextColor(ink)
-                buttonTintList = ColorStateList.valueOf(blue)
-            }
-            tools.addView(online, if (inline) LinearLayout.LayoutParams(-2, -2) else weight())
-            val retry = button("刷新") {}
-            val manual = button("手动添加") { dialog.dismiss(); editDevice(null) }
-            if (resources.configuration.fontScale > 1.3f || resources.configuration.screenWidthDp < 360) {
-                listOf(retry, manual).forEach { it.setPadding(dp(8), dp(10), dp(8), dp(10)); it.textSize = 13f }
-            }
-            tools.addView(retry)
-            tools.addView(manual)
-            body.addView(tools)
-            val summary = label("", 12, secondary)
-            body.addView(summary, margin(top = 6, bottom = 10))
-            val list = ListView(this).apply {
-                divider = null
-                selector = android.graphics.drawable.ColorDrawable(Color.TRANSPARENT)
-                this.adapter = adapter
-                itemsCanFocus = true
-            }
-            body.addView(list, LinearLayout.LayoutParams(-1, 0, 1f))
-            var discovery: DeviceDiscovery? = null
-            var state = DiscoveryState(true, emptyList())
-            fun renderList() {
-                val count = state.saved.values.count { it == Availability.REACHABLE }
-                val scan = when {
-                    state.searching -> "正在搜索…"
-                    state.message.isNotBlank() -> state.message
-                    state.devices.isEmpty() -> "未发现设备，请检查网络 ADB"
-                    else -> "搜索完成"
-                }
-                summary.text = if (saved.isEmpty()) scan else "已保存 ${saved.size} 台 · $count 台可达  ·  $scan"
-                val query = search.text.toString().trim()
-                val entries = mutableListOf<DeviceEntry>()
-                fun matches(name: String, address: String, status: Availability) =
-                    (!online.isChecked || status == Availability.REACHABLE) &&
-                        (name.contains(query, true) || address.contains(query, true))
-                saved.forEach { device ->
-                    val status = state.saved[device.address] ?: Availability.CHECKING
-                    if (matches(device.name, device.address, status)) {
-                        entries.add(DeviceEntry(device.name, device.address, status, device))
-                    }
-                }
-                state.devices.filter { it.address !in state.saved }.forEach { device ->
-                    val status = if (device.requiresPairing) Availability.PAIRING else Availability.REACHABLE
-                    if (matches(device.name, device.address, status)) {
-                        entries.add(DeviceEntry(device.name, device.address, status, nearby = device))
-                    }
-                }
-                adapter.entries = entries
-                adapter.notifyDataSetChanged()
-                if (entries.isEmpty() && (query.isNotBlank() || online.isChecked)) summary.append(" · 暂无匹配")
-            }
-            fun startDiscovery() {
-                discovery?.close()
-                discovery = DeviceDiscovery(this, saved) { state = it; renderList() }.also { it.start() }
-            }
-            retry.setOnClickListener { startDiscovery() }
-            online.setOnCheckedChangeListener { _, _ -> renderList(); list.setSelection(0) }
-            search.addTextChangedListener(object : TextWatcher {
-                override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
-                override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {}
-                override fun afterTextChanged(text: Editable?) { renderList(); list.setSelection(0) }
-            })
-            dialog.setOnDismissListener {
-                discovery?.close()
-                if (devicePicker === dialog) devicePicker = null
-            }
-            startDiscovery()
-        }
-    }
-
-    private data class DeviceEntry(val name: String, val address: String, val status: Availability,
-        val saved: TvDevice? = null, val nearby: DiscoveredDevice? = null)
-
-    private inner class DeviceAdapter(private val dialog: Dialog) : BaseAdapter() {
-        var entries: List<DeviceEntry> = emptyList()
-        override fun getCount() = entries.size
-        override fun getItem(position: Int) = entries[position]
-        override fun getItemId(position: Int) = position.toLong()
-
-        override fun getView(position: Int, convertView: View?, parent: android.view.ViewGroup): View {
-            val holder = convertView?.tag as? DeviceLine ?: DeviceLine()
-            val entry = entries[position]
-            val device = entry.saved
-            val selected = device != null && device.id == controller.state.selectedId
-            val first = position == 0 || (entries[position - 1].saved == null) != (device == null)
-            with(holder) {
-                group.visibility = visible(first)
-                group.text = if (device == null) "局域网" else "已保存"
-                name.text = entry.name
-                address.text = entry.address
-                badge.text = entry.status.label
-                badge.setTextColor(when (entry.status) {
-                    Availability.REACHABLE -> green
-                    Availability.PAIRING -> warning
-                    else -> secondary
-                })
-                check.visibility = visible(selected)
-                more.visibility = visible(device != null)
-                more.contentDescription = "管理 ${entry.name}"
-                more.setOnClickListener { if (device != null) { dialog.dismiss(); manageDevice(device) } }
-                choice.contentDescription = "选择 ${entry.name}，${entry.address}，${entry.status.label}" + if (selected) "，已选中" else ""
-                choice.setOnClickListener {
-                    when {
-                        entry.status == Availability.PAIRING -> pairingNotice()
-                        device != null -> { dialog.dismiss(); controller.select(device.id) }
-                        entry.nearby != null -> chooseDiscovered(entry.nearby, dialog)
-                    }
-                }
-                return root
-            }
-        }
-    }
-
-    private inner class DeviceLine {
-        val root = column()
-        val group = section("")
-        val name = label("", 16, ink, true).apply { maxLines = 2; ellipsize = TextUtils.TruncateAt.END }
-        val address = label("", 12, secondary).apply { fontFeatureSettings = "tnum" }
-        val badge = label("", 12, secondary, true)
-        val check = icon(UiIcon.Kind.CHECK, blue)
-        val more = iconButton(UiIcon.Kind.MORE, "") {}
-        val choice = row().apply {
-            background = ripple(Color.TRANSPARENT, 12)
-            isFocusable = true
-            setPadding(0, dp(12), 0, dp(12))
-        }
-
-        init {
-            root.tag = this
-            root.addView(group, margin(top = 10, bottom = 4))
-            val line = row()
-            val text = column()
-            val title = row()
-            title.addView(name, weight())
-            title.addView(check, LinearLayout.LayoutParams(dp(18), dp(18)).apply { marginStart = dp(6) })
-            text.addView(title)
-            text.addView(address, margin(top = 4))
-            val stack = resources.configuration.fontScale > 1.3f || resources.configuration.screenWidthDp < 350
-            if (stack) text.addView(badge, margin(top = 4))
-            choice.addView(text, weight().apply { marginEnd = dp(8) })
-            if (!stack) choice.addView(badge)
-            line.addView(choice, weight())
-            line.addView(more, LinearLayout.LayoutParams(dp(44), dp(44)))
-            root.addView(line)
-        }
-    }
-
-    private fun pairingNotice() {
-        sheet("此设备需要配对") { body, notice ->
-            AppSheet.message(body, "当前支持传统网络 ADB，暂不支持配对码和 TLS 连接。可在设备上开启传统网络调试后重试。")
-            AppSheet.action(body, "知道了", primary = true) { notice.dismiss() }
-        }
-    }
-
-    private fun chooseDiscovered(device: DiscoveredDevice, dialog: Dialog) {
-        dialog.dismiss()
-        controller.saveDevice(device.name, device.host, device.port.toString())
+        val picker = DevicePicker(ui, controller, ::manageDevice) { editDevice(null) }
+        devicePicker = picker
+        picker.show { if (devicePicker === picker) devicePicker = null }
     }
 
     private fun manageDevice(device: TvDevice) {
         sheet(device.name) { body, dialog ->
-            AppSheet.details(body, "连接地址" to device.address)
-            if (device.id == controller.state.selectedId) controller.state.tvInfo?.let {
+            val link = controller.connection?.takeIf { it.device.id == device.id }
+            val active = link != null && (link.connected || link.busy)
+            AppSheet.details(body, "连接地址" to device.address, "连接状态" to (link?.status ?: "未连接"))
+            if (link?.connected == true) controller.state.tvInfo?.let {
                 AppSheet.details(body, "设备型号" to it.model, "系统版本" to "Android API ${it.sdk}", "架构" to it.abis.joinToString())
             }
-            AppSheet.action(body, "连接设备", primary = true) {
+            val action = if (active) (if (link.connected) "断开连接" else "取消连接") else "连接设备"
+            AppSheet.action(body, action, primary = true) {
                 dialog.dismiss()
-                controller.select(device.id)
-                controller.connect()
+                if (active) link.disconnect() else controller.select(device.id)
             }
             AppSheet.action(body, "设备工具箱") {
                 dialog.dismiss()
-                if (controller.state.selectedId != device.id) controller.select(device.id)
+                controller.select(device.id)
                 if (controller.state.selectedId == device.id) showPage(Page.TOOLS)
             }
             AppSheet.action(body, "编辑设备") { dialog.dismiss(); editDevice(device) }
@@ -812,16 +629,18 @@ class MainActivity : Activity() {
             val host = field("IP 地址", device?.host.orEmpty(), "192.168.1.100", InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI)
             val port = field("端口", device?.port?.toString() ?: "5555", "5555", InputType.TYPE_CLASS_NUMBER)
             body.addView(label("设备需开启网络 ADB", 12, secondary), margin(top = 14, bottom = 14))
-            val save = AppSheet.action(body, "保存设备", primary = true) {
+            fun saveDevice(connect: Boolean) {
                 try {
                     InputRules.host(host.text.toString())
                     InputRules.port(port.text.toString())
-                    controller.saveDevice(name.text.toString(), host.text.toString(), port.text.toString(), device?.id)
+                    controller.saveDevice(name.text.toString(), host.text.toString(), port.text.toString(), device?.id, connect)
                     dialog.dismiss()
                 } catch (error: dev.tvapkpush.core.PushFailure) {
                     if (error.code == "INVALID_ADDRESS") host.error = error.userMessage else port.error = error.userMessage
                 }
             }
+            val save = AppSheet.action(body, "保存并连接", primary = true) { saveDevice(true) }
+            AppSheet.action(body, "仅保存") { saveDevice(false) }
             port.imeOptions = android.view.inputmethod.EditorInfo.IME_ACTION_DONE
             port.setOnEditorActionListener { _, action, _ ->
                 if (action == android.view.inputmethod.EditorInfo.IME_ACTION_DONE) { save.performClick(); true } else false
@@ -900,13 +719,13 @@ class MainActivity : Activity() {
     private fun showHelp() {
         sheet("使用帮助 · $appVersion") { body, _ ->
             body.addView(label("连接设备", 17, ink, true), margin(bottom = 8))
-            body.addView(label("在目标设备上开启网络 ADB。点击“选择设备”搜索，或手动添加 IP 和端口。首次连接需在目标设备允许调试授权。", 15, secondary), margin(bottom = 22))
+            body.addView(label("在目标设备上开启网络 ADB。打开“选择设备”可查看已保存设备的可达性。点击设备即可连接，点击“扫描设备”查找新设备，也可以手动添加 IP 和端口。首次连接需在目标设备允许调试授权。", 15, secondary), margin(bottom = 22))
             body.addView(label("选择并安装", 17, ink, true), margin(bottom = 8))
             body.addView(label("从文件或下载库选择 APK 后，点击“推送并安装”发送到设备，或点击“安装到本机”查看本机安装提示。", 15, secondary), margin(bottom = 22))
             body.addView(label("设备工具箱", 17, ink, true), margin(bottom = 8))
-            body.addView(label("打开底部“工具箱”，选择设备后可截屏、传文件、管理应用和进程、查看实时日志或重启设备。“手动命令”支持单行 Shell 指令和命令历史。请核对目标，仅执行可信指令。", 15, secondary), margin(bottom = 22))
+            body.addView(label("打开底部“工具箱”，与推送页共用设备连接。连接后可使用遥控器、查看设备信息、截屏、传文件、管理应用和进程、查看实时日志或重启设备。“手动命令”支持单行 Shell 指令和命令历史。请核对目标，仅执行可信指令。", 15, secondary), margin(bottom = 22))
             body.addView(label("发现范围", 17, ink, true), margin(bottom = 8))
-            body.addView(label("手机与目标设备需在可互访的局域网。自动发现使用服务广播，并检查本机所在 /24 网段的 5555 端口；小网段按实际范围检查。未广播的自定义端口可手动添加。", 15, secondary), margin(bottom = 22))
+            body.addView(label("手机与目标设备需在可互访的局域网。手动扫描使用服务广播，并检查本机所在子网内的 5555 端口；小网段按实际范围检查。未广播的自定义端口可手动添加。", 15, secondary), margin(bottom = 22))
             body.addView(label("连接范围", 17, ink, true), margin(bottom = 8))
             body.addView(label("支持手机、平板、电视和盒子的传统网络 ADB。配对码设备会显示连接限制；TLS 安装暂不支持。请在可信局域网内使用。", 15, secondary))
         }
@@ -928,7 +747,6 @@ class MainActivity : Activity() {
 
     private fun column() = ui.column()
     private fun row() = ui.row()
-    private fun section(text: String) = label(text, 13, secondary).apply { setPadding(dp(4), 0, 0, 0) }
     private fun divider() = View(this).apply { setBackgroundColor(separator); minimumHeight = 1 }
 
     private fun label(value: String, size: Int, color: Int, medium: Boolean = false) = ui.label(value, size, color, medium)

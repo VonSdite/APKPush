@@ -107,6 +107,23 @@ class AdbSessionTest {
         } finally { file.delete() }
     }
 
+    @Test fun shortReadsSendOnlyTheFilledPartOfTheReusableBuffer() {
+        val payload = ByteArray(13_000) { (it * 37).toByte() }
+        val input = object : java.io.ByteArrayInputStream(payload) {
+            override fun read(buffer: ByteArray, offset: Int, length: Int) =
+                super.read(buffer, offset, minOf(length, 4088))
+        }
+        FakeAdbd().use { server ->
+            AdbSession(testSigner()).use { session ->
+                session.connect("127.0.0.1", server.port) {}
+                val progress = mutableListOf<Long>()
+                session.push(input, payload.size.toLong(), "/data/local/tmp/tvapk-${UUID.randomUUID()}.apk") { progress.add(it) }
+                assertArrayEquals(payload, server.uploaded.toByteArray())
+                assertEquals(listOf(4088L, 8176L, 12264L, 13000L), progress)
+            }
+        }
+    }
+
     @Test fun stalledShellTimesOut() {
         FakeAdbd().use { server ->
             server.stallShell = true

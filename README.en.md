@@ -40,8 +40,8 @@ Actual phone and emulator screenshots from versions 1.10.0–1.12.1, with the de
 | Feature | What it does |
 | --- | --- |
 | **Install from your phone** | Select a local APK or a downloaded app, follow transfer progress, verify the installed version, and launch the app on the target. |
-| **Discover local devices** | Check saved ADB ports, filter reachable devices and search by name or IP when you have at least six saved devices. |
-| **Device toolbox** | Save screenshots, transfer files in either direction, manage apps and processes, filter live logs and reboot the selected device. |
+| **Device connections** | The picker checks saved endpoints on opening and refreshes unconnected devices every 10 seconds. Tap **扫描设备** to find new devices. Use **只看可达** to show reachable devices. |
+| **Device toolbox** | Connect to use the remote control, check system details and free space, save screenshots, upload multiple files, download files, manage apps and processes, filter live logs and reboot the device. Disabling a protected component requires explicit confirmation for that package. |
 | **Manual commands** | Open **工具箱 → 手动命令** to run a single-line shell command or `adb shell` instruction, inspect the exit code, copy output and recall recent commands. |
 | **Download from Google Play** | Search free apps, retrieve standalone or split APKs for a device profile, and check downloaded apps for updates. |
 | **Background download queue** | Run up to 3 downloads concurrently. Tap the square in a progress ring to pause or the triangle to resume. Cancellation and manual retry are also available. |
@@ -54,7 +54,7 @@ Actual phone and emulator screenshots from versions 1.10.0–1.12.1, with the de
 
 ### 1. Prepare the app and target
 
-Download the signed **release APK** and SHA-256 checksum from [GitHub Releases](https://github.com/VonSdite/APKPush/releases/latest), or [build from source](#build-from-source). The source version is **1.14.0** and requires **Android 10 / API 29 or later**.
+Download the signed **release APK** and SHA-256 checksum from [GitHub Releases](https://github.com/VonSdite/APKPush/releases/latest), or [build from source](#build-from-source). The source version is **1.15.0** and requires **Android 10 / API 29 or later**.
 
 Connect both devices to a mutually reachable LAN. Enable **network ADB / network debugging** in the target's developer settings. The target can use Wi-Fi or Ethernet.
 
@@ -69,11 +69,13 @@ Use **本机** (This device) for local installation. For another device, choose 
 
 ### 3. Send and install
 
-Tap **选择设备** (Choose device), select a discovered or saved endpoint, or enter its address manually. Confirm the app and destination, then tap **推送并安装** (Push and install). Accept the `APKPush@android` debugging authorization on the target when connecting for the first time.
+Tap **选择设备** (Choose device) and tap a saved device to connect. For new devices, tap **扫描设备** (Scan) or enter the address manually. Accept the `APKPush@android` debugging authorization on the target when connecting for the first time. The push page and toolbox share the same connection. Confirm the app and destination, then tap **推送并安装** (Push and install).
 
 Keep APK Push in the foreground until transfer, installation, and version verification finish. **Each push handles one app and one target.** All split APKs belonging to that app are installed together.
 
 ## Support boundaries
+
+> **Keep the system package installer (`com.android.packageinstaller`), launcher, networking and debugging services enabled.** Disabling critical components can prevent startup or disconnect ADB. Remote recovery requires a working connection.
 
 | Area | Current scope |
 | --- | --- |
@@ -154,7 +156,7 @@ export ANDROID_HOME=/path/to/android-sdk
 sh scripts/build.sh
 ```
 
-The scripts run unit tests, Android Lint, and APK packaging. The output is `artifacts/APK-Push-1.14.0-debug.apk`. The first build downloads dependencies. Once cached, pass the desired tasks followed by `--offline`.
+The scripts run unit tests, Android Lint, and APK packaging. The output is `artifacts/APK-Push-1.15.0-debug.apk`. The first build downloads dependencies. Once cached, pass the desired tasks followed by `--offline`.
 
 Caches, intermediate files, and the development signing key stay under `tmp/` and are excluded from Git. Keep `tmp/keys/debug.keystore` to preserve the signing identity across local builds. Production distribution needs a stable release signing configuration. The application ID is `dev.tvapkpush`.
 
@@ -164,7 +166,7 @@ See the [release guide](docs/releasing.md) (Chinese) for production signing. Rel
 
 APK Push uses Kotlin and native Android Views. The source is organized into `adb/` for protocol and transport, `core/` for installation, `discovery/` for LAN discovery, `data/` for imports and persistence, `play/` for search and downloads, and `install/` for local installation.
 
-Version 1.14.0 passed **106 JVM tests** and Android Lint with **0 errors and 3 warnings**. Relevant interactions were checked on an API 31 phone and an API 37 emulator. Full installation from a physical phone to a physical TV remains unverified.
+Version 1.15.0 passed **120 JVM tests** and Release Lint with **0 errors and 3 warnings**. Toolbox interactions were checked on an API 37 emulator. Full installation from a physical phone to a physical TV remains unverified.
 
 - [Architecture and ADB design](docs/adb-design.md) (Chinese)
 - [Validation record and limitations](docs/validation.md) (Chinese)

@@ -22,6 +22,7 @@ data class ShellResult(val exitCode: Int, val output: String)
 
 class AdbSession(private val signer: AdbSigner) : Closeable {
     private val socket = Socket()
+    internal val closed get() = socket.isClosed
     private val watchdog = Executors.newSingleThreadScheduledExecutor { task ->
         Thread(task, "adb-timeout").apply { isDaemon = true }
     }
@@ -130,7 +131,7 @@ class AdbSession(private val signer: AdbSigner) : Closeable {
         val path = RemoteFiles.path(folder).toByteArray()
         open("sync:").use { stream ->
             stream.write(syncHeader("LIST", path.size) + path)
-            RemoteFiles.list(stream).also { stream.write(syncHeader("QUIT", 0)) }
+            RemoteFiles.list(stream, atRoot = folder == RemoteFiles.ROOT).also { stream.write(syncHeader("QUIT", 0)) }
         }
     }
 
@@ -164,14 +165,18 @@ class AdbSession(private val signer: AdbSigner) : Closeable {
             var sent = 0L
             val digest = sha256?.let { MessageDigest.getInstance("SHA-256") }
             run {
-                val buffer = ByteArray(64 * 1024)
+                // 同步写入并等待确认后才复用缓冲区，前 8 字节存放 sync DATA 头。
+                val buffer = ByteArray(8 + 64 * 1024)
+                val header = ByteBuffer.wrap(buffer).order(ByteOrder.LITTLE_ENDIAN).put("DATA".toByteArray(Charsets.US_ASCII))
                 while (true) {
-                    val count = input.read(buffer)
+                    val count = input.read(buffer, 8, buffer.size - 8)
                     if (count < 0) break
+                    if (count == 0) continue
                     if (expected != null && sent + count > expected) throw IOException("File length changed while uploading")
                     if (sent + count > RemoteFiles.LIMIT) throw PushFailure("FILE_SIZE", "文件超过 2 GiB")
-                    digest?.update(buffer, 0, count)
-                    stream.write(syncHeader("DATA", count) + buffer.copyOf(count))
+                    digest?.update(buffer, 8, count)
+                    header.putInt(4, count)
+                    stream.write(buffer, 8 + count)
                     sent += count
                     progress(sent)
                 }
@@ -186,7 +191,7 @@ class AdbSession(private val signer: AdbSigner) : Closeable {
             val length = ByteBuffer.wrap(reply, 4, 4).order(ByteOrder.LITTLE_ENDIAN).int
             if (status == "FAIL" && length in 0..8192) {
                 val reason = AdbPacket.readExactly(stream, length).toString(Charsets.UTF_8)
-                throw PushFailure("UPLOAD_REJECTED", "设备未能保存 APK：${reason.take(500)}")
+                throw PushFailure("UPLOAD_REJECTED", "设备未能保存文件：${reason.take(500)}")
             }
             if (status != "OKAY" || length != 0) throw IOException("Invalid ADB sync completion")
             stream.write(syncHeader("QUIT", 0))
@@ -256,12 +261,12 @@ class AdbSession(private val signer: AdbSigner) : Closeable {
             return packet.command
         }
 
-        fun write(data: ByteArray) {
+        fun write(data: ByteArray, length: Int = data.size) {
             var position = 0
-            while (position < data.size) {
+            while (position < length) {
                 if (closed) throw IOException("ADB stream is closed")
-                val count = minOf(maxPayload, data.size - position)
-                send(AdbPacket("WRTE", localId, remoteId, data.copyOfRange(position, position + count)))
+                val count = minOf(maxPayload, length - position)
+                send(AdbPacket("WRTE", localId, remoteId, data), position, count)
                 while (process() != "OKAY") {
                     if (closed) throw IOException("ADB stream closed before write acknowledgement")
                 }
@@ -300,13 +305,17 @@ class AdbSession(private val signer: AdbSigner) : Closeable {
         }
     }
 
-    private fun send(packet: AdbPacket) {
-        packet.write(socket.getOutputStream())
-        lastActivity = System.nanoTime()
-    }
+    private fun send(packet: AdbPacket, offset: Int = 0, length: Int = packet.data.size) =
+        transport { packet.write(socket.getOutputStream(), offset, length) }
 
-    private fun receive(): AdbPacket = AdbPacket.read(socket.getInputStream(), skipChecksum).also {
-        lastActivity = System.nanoTime()
+    private fun receive() = transport { AdbPacket.read(socket.getInputStream(), skipChecksum) }
+
+    // 传输层读写失败后，安装流程即使捕获异常并返回待核对结果，会话也不可再复用。
+    private inline fun <T> transport(block: () -> T): T = try {
+        block().also { lastActivity = System.nanoTime() }
+    } catch (error: IOException) {
+        close()
+        throw error
     }
 
     private fun <T> limits(totalMs: Long, idleMs: Long, block: () -> T): T {

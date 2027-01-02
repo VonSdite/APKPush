@@ -45,30 +45,43 @@ object AppSheet {
         show(activity, title, expanded = false, content = content)
 
     fun show(activity: Activity, title: String, expanded: Boolean,
-        fixedContent: ((LinearLayout, Dialog) -> Unit)? = null, scrollBody: Boolean = true,
+        fixedContent: ((LinearLayout, Dialog) -> Unit)? = null, scrollBody: Boolean = true, grouped: Boolean = false,
         content: (LinearLayout, Dialog) -> Unit): Dialog {
         val dialog = SheetDialog(activity)
-        val compact = expanded && activity.resources.configuration.screenHeightDp < 480
+        val compact = (expanded || grouped) && activity.resources.configuration.screenHeightDp < 480
+        val surface = if (grouped) AppPalette.GROUPED else Color.WHITE
+        val inset = dp(activity, if (grouped) 18 else 24)
         val root = LinearLayout(activity).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(activity, 24), dp(activity, if (compact) 4 else 16), dp(activity, 24), dp(activity, if (compact) 8 else 24))
-            background = rounded(activity, Color.WHITE, 24)
+            setPadding(inset, dp(activity, if (compact) 4 else if (grouped) 10 else 16), inset, dp(activity, if (compact) 8 else 24))
+            background = rounded(activity, surface, 24)
         }
         val heading = LinearLayout(activity).apply { gravity = Gravity.CENTER_VERTICAL }
-        heading.addView(label(activity, title, 18, AppPalette.INK, true), LinearLayout.LayoutParams(0, -2, 1f))
-        heading.addView(ImageButton(activity).apply {
-            setImageDrawable(UiIcon(UiIcon.Kind.CLOSE, AppPalette.SECONDARY))
-            setPadding(dp(activity, 12), dp(activity, 12), dp(activity, 12), dp(activity, 12))
-            background = RippleDrawable(ColorStateList.valueOf(0x12000000), null, rounded(activity, Color.WHITE, 22))
-            contentDescription = "关闭$title"
-            setOnClickListener { dialog.dismiss() }
-        }, LinearLayout.LayoutParams(dp(activity, 44), dp(activity, 44)).apply { marginStart = dp(activity, 12) })
-        root.addView(heading, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(activity, if (compact) 4 else 16) })
+        if (grouped) {
+            val done = AppUi(activity).button("完成") { dialog.dismiss() }
+            done.textSize = 16f
+            done.setPadding(0, 0, 0, 0)
+            done.contentDescription = "关闭$title"
+            heading.addView(View(activity), LinearLayout.LayoutParams(dp(activity, 60), 1))
+            heading.addView(label(activity, title, 17, AppPalette.INK, true).apply { gravity = Gravity.CENTER },
+                LinearLayout.LayoutParams(0, -2, 1f))
+            heading.addView(done, LinearLayout.LayoutParams(dp(activity, 60), -2))
+        } else {
+            heading.addView(label(activity, title, 18, AppPalette.INK, true), LinearLayout.LayoutParams(0, -2, 1f))
+            heading.addView(ImageButton(activity).apply {
+                setImageDrawable(UiIcon(UiIcon.Kind.CLOSE, AppPalette.SECONDARY))
+                setPadding(dp(activity, 12), dp(activity, 12), dp(activity, 12), dp(activity, 12))
+                background = RippleDrawable(ColorStateList.valueOf(0x12000000), null, rounded(activity, Color.WHITE, 22))
+                contentDescription = "关闭$title"
+                setOnClickListener { dialog.dismiss() }
+            }, LinearLayout.LayoutParams(dp(activity, 44), dp(activity, 44)).apply { marginStart = dp(activity, 12) })
+        }
+        root.addView(heading, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(activity, if (compact || grouped) 4 else 16) })
         fixedContent?.invoke(root, dialog)
         val body = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
         content(body, dialog)
         val scroll = if (scrollBody) ScrollView(activity).apply { isVerticalScrollBarEnabled = false; addView(body) } else body
-        root.addView(scroll, if (expanded) LinearLayout.LayoutParams(-1, 0, 1f) else LinearLayout.LayoutParams(-1, -2))
+        root.addView(scroll, LinearLayout.LayoutParams(-1, if (expanded) 0 else -2, if (expanded || grouped) 1f else 0f))
         dialog.setContentView(root)
         dialog.window?.apply {
             setBackgroundDrawableResource(android.R.color.transparent)
@@ -76,7 +89,7 @@ object AppSheet {
             addFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND)
             setDimAmount(.28f)
             setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE or WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN)
-            navigationBarColor = Color.WHITE
+            navigationBarColor = surface
         }
         dialog.show()
         val width = minOf(activity.resources.displayMetrics.widthPixels, dp(activity, 560))
@@ -92,7 +105,8 @@ object AppSheet {
             val available = if (frame.height() > 0) minOf(maximum, frame.height()) else maximum
             root.measure(View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY),
                 View.MeasureSpec.makeMeasureSpec(available, View.MeasureSpec.AT_MOST))
-            val height = minOf(root.measuredHeight, available)
+            // 筛选减少行数时，固定分段控件的位置。键盘弹出时仍按可用高度收缩。
+            val height = minOf(if (grouped) maxOf(root.measuredHeight, previousHeight) else root.measuredHeight, available)
             if (height != previousHeight) {
                 previousHeight = height
                 dialog.window?.setLayout(width, height)

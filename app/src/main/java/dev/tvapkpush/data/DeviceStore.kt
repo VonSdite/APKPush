@@ -21,14 +21,14 @@ class DeviceStore(context: Context) : TaskJournal {
         TvDevice(it.getString("id"), it.getString("name"), InputRules.host(it.getString("host")), it.getInt("port"))
     }
 
-    @Synchronized fun save(device: TvDevice) {
+    @Synchronized fun save(device: TvDevice, selectDevice: Boolean = true) {
         val devices = devices().toMutableList()
         val index = devices.indexOfFirst { it.id == device.id }
         if (index >= 0) devices[index] = device else devices.add(device)
         persist("devices", JSONArray().apply {
             devices.forEach { put(JSONObject().put("id", it.id).put("name", it.name).put("host", it.host).put("port", it.port)) }
         })
-        select(device.id)
+        if (selectDevice) select(device.id)
     }
 
     @Synchronized fun delete(id: String) {

@@ -127,9 +127,9 @@ object DiscoverySmokeCheck {
             try {
                 instrumentation.runOnMainSync {
                     discovery = DeviceDiscovery(context, listOf(TvDevice("fixture", "Slow saved device", host, server.localPort))) { state ->
-                        if (state.devices.any { it.host == host && it.port == server.localPort } &&
+                        if (!state.searching && state.devices.singleOrNull()?.port == server.localPort &&
                             state.saved["$host:${server.localPort}"] == Availability.REACHABLE) detected.countDown()
-                    }.also { it.start() }
+                    }.also { it.start(onlySaved = true) }
                 }
                 check(detected.await(12, TimeUnit.SECONDS)) { "Saved custom port was not found after timeout retry: attempts=${attempts.get()}" }
                 check(attempts.get() == 2 && handshake.get(3, TimeUnit.SECONDS))

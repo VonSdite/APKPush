@@ -10,7 +10,7 @@ import android.widget.ScrollView
 import dev.tvapkpush.adb.ManualCommand
 import dev.tvapkpush.core.PushFailure
 
-internal class CommandConsole(private val ui: AppUi, private val connection: ToolConnection) {
+internal class CommandConsole(private val ui: AppUi, private val connection: DeviceConnection) {
     private val history = mutableListOf<String>()
 
     fun show() = with(ui) {
@@ -66,14 +66,18 @@ internal class CommandConsole(private val ui: AppUi, private val connection: Too
             actions.addView(execute, weight().apply { marginStart = dp(8) })
             body.addView(actions, margin(6))
             fun running(active: Boolean) {
-                execute.text = if (active) "停止等待" else "执行"
+                execute.text = when {
+                    active -> "停止等待"
+                    connection.connected -> "执行"
+                    else -> "连接并执行"
+                }
                 recent.isEnabled = !active
                 input.isEnabled = !active
                 for (index in 0 until examples.childCount) examples.getChildAt(index).isEnabled = !active
             }
             execute.setOnClickListener {
-                if (connection.busy) {
-                    connection.disconnect()
+                if (!input.isEnabled) {
+                    connection.cancelTask()
                     running(false)
                     status.text = "已断开"
                     output.text = "已停止等待，设备上的命令可能仍在运行"
@@ -96,7 +100,7 @@ internal class CommandConsole(private val ui: AppUi, private val connection: Too
                     running(false)
                     status.text = "执行未完成"
                     output.text = it
-                }, { adb, _ -> adb.shell(command, 30_000) }) { response ->
+                }, { adb, _ -> adb.shell(command, 30_000) }, reconnect = true) { response ->
                     running(false)
                     status.text = "退出码 ${response.exitCode}"
                     copyOutput.visibility = if (response.output.isEmpty()) View.GONE else View.VISIBLE
@@ -111,7 +115,7 @@ internal class CommandConsole(private val ui: AppUi, private val connection: Too
             results.addView(copyOutput)
             body.addView(results, margin(10))
             body.addView(output, margin(2))
-            dialog.setOnDismissListener { if (connection.busy) connection.disconnect() }
+            dialog.setOnDismissListener { if (!input.isEnabled) connection.cancelTask() }
         }
     }
 }

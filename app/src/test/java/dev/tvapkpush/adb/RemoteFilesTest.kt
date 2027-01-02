@@ -28,6 +28,11 @@ class RemoteFilesTest {
             entry(0xa000, 0, "link") + entry(0x41ff, 0, "Download") + AdbSession.syncHeader("DONE", 0) + ByteArray(12)
         assertEquals(listOf(RemoteFile("Download", true, 0), RemoteFile("大文件", false, 4294967295L)),
             RemoteFiles.list(data.inputStream()))
+        val folders = entry(0x4000, 0, ".hidden") + entry(0x4000, 0, "Android") +
+            entry(0x4000, 0, "Documents") + data
+        assertEquals(listOf("Download", "Documents", "Android", ".hidden", "大文件"),
+            RemoteFiles.list(folders.inputStream(), atRoot = true).map { it.name })
+        assertEquals("Android", RemoteFiles.list(folders.inputStream()).first().name)
     }
 
     @Test fun receiveChecksChunkBoundariesAndFinalLength() {

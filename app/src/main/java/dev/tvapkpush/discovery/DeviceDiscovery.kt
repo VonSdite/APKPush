@@ -69,7 +69,7 @@ class DeviceDiscovery(context: Context, private val savedDevices: List<TvDevice>
         }
     }
 
-    fun start() {
+    fun start(onlySaved: Boolean = false) {
         check(Looper.myLooper() == Looper.getMainLooper())
         check(!started)
         started = true
@@ -83,8 +83,9 @@ class DeviceDiscovery(context: Context, private val savedDevices: List<TvDevice>
             finishSearch("请连接 Wi-Fi 或有线局域网")
             return
         }
-        networks.forEach { lan ->
-            val links = connectivity.getLinkProperties(lan) ?: return@forEach
+        val interfaces = networks.mapNotNull { lan -> connectivity.getLinkProperties(lan)?.let { lan to it } }
+        val localHosts = interfaces.flatMap { it.second.linkAddresses }.map { it.address.hostAddress }.toSet()
+        interfaces.forEach { (lan, links) ->
             val routes = links.routes.filter { !it.isDefaultRoute && !it.hasGateway() }
             savedDevices.forEach { device ->
                 val host = runCatching { InetAddress.getByName(device.host) }.getOrNull()
@@ -93,14 +94,19 @@ class DeviceDiscovery(context: Context, private val savedDevices: List<TvDevice>
                     probe(lan, device.host, device.port, device.name, priority = true, savedAddress = device.address)
                 }
             }
+            if (onlySaved) return@forEach
             val addresses = links.linkAddresses.filter { it.address is Inet4Address }
-            val ownHosts = addresses.map { it.address.hostAddress.orEmpty() }.toSet()
-            val localBlocks = ownHosts.map { it.substringBeforeLast('.') }.toSet()
-            addresses.flatMap { LanAddresses.nearby(it.address as Inet4Address, it.prefixLength) }.distinct().filterNot { it in ownHosts }.forEach {
+            val localBlocks = addresses.map { it.address.hostAddress.orEmpty().substringBeforeLast('.') }.toSet()
+            addresses.flatMap { LanAddresses.nearby(it.address as Inet4Address, it.prefixLength) }.distinct().filterNot { it in localHosts }.forEach {
                 probe(lan, it, 5555, retry = it.substringBeforeLast('.') in localBlocks)
             }
         }
         emit()
+        if (onlySaved) {
+            main.postDelayed(idleCheck, 150)
+            main.postDelayed(finish, 6_000)
+            return
+        }
         listOf("_adb._tcp.", "_adb-tls-connect._tcp.", "_adb-tls-pairing._tcp.").forEach { type ->
             if (Build.VERSION.SDK_INT >= 33) networks.forEach { discover(type, it) } else discover(type, null)
         }
@@ -225,12 +231,13 @@ class DeviceDiscovery(context: Context, private val savedDevices: List<TvDevice>
                 } catch (_: Exception) {
                     // 未开放端口和非 ADB 服务不进入发现列表。
                 } finally {
-                    if (!retrying && savedAddress != null) main.post {
-                        if (!closed && availability.complete(savedAddress) && !main.hasCallbacks(updateSaved)) {
+                    // 保存地址的结果和重试都在主线程入队，结果生效后再允许本轮结束。
+                    if (savedAddress == null) pending.decrementAndGet() else main.post {
+                        if (!closed && !retrying && availability.complete(savedAddress) && !main.hasCallbacks(updateSaved)) {
                             main.postDelayed(updateSaved, 100)
                         }
+                        pending.decrementAndGet()
                     }
-                    pending.decrementAndGet()
                 }
             }
         } catch (_: RejectedExecutionException) { pending.decrementAndGet() }
@@ -260,6 +267,8 @@ class DeviceDiscovery(context: Context, private val savedDevices: List<TvDevice>
         changed(DiscoveryState(!closed, found.values.toList(), message, availability.snapshot(!closed, networks.isNotEmpty())))
     }
 
+    internal fun stop() = finishSearch("已停止扫描")
+
     private fun finishSearch(message: String = "") {
         if (closed) return
         close()
@@ -267,6 +276,7 @@ class DeviceDiscovery(context: Context, private val savedDevices: List<TvDevice>
     }
 
     override fun close() {
+        if (closed) return
         closed = true
         main.removeCallbacks(finish)
         main.removeCallbacks(updateSaved)

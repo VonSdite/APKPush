@@ -9,7 +9,8 @@ import android.graphics.drawable.Drawable
 
 class UiIcon(private val kind: Kind, color: Int) : Drawable() {
     enum class Kind { DEVICES, FILE, CHEVRON, MORE, INFO, CHECK, CIRCLE, HELP, RETRY, PUSH, APPS, SEARCH, DOWNLOAD, CLOSE, PLUS,
-        TOOLS, CAMERA, PROCESS, FOLDER, LOGS, TERMINAL, POWER }
+        TOOLS, REMOTE, CAMERA, PROCESS, FOLDER, LOGS, TERMINAL, POWER, TICK, SCAN,
+        UPLOAD, COPY, PLAY, STOP, DISABLE, DELETE }
 
     private val pen = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         this.color = color
@@ -20,11 +21,27 @@ class UiIcon(private val kind: Kind, color: Int) : Drawable() {
     }
     private val path = Path().apply {
         when (kind) {
+            Kind.TICK -> {
+                moveTo(4f, 12f); lineTo(10f, 18f); lineTo(20f, 5f)
+            }
+            Kind.SCAN -> {
+                addCircle(12f, 12f, 1.6f, Path.Direction.CW)
+                addArc(6f, 6f, 18f, 18f, -48f, 96f)
+                addArc(6f, 6f, 18f, 18f, 132f, 96f)
+                addArc(2f, 2f, 22f, 22f, -48f, 96f)
+                addArc(2f, 2f, 22f, 22f, 132f, 96f)
+            }
             Kind.TOOLS -> {
                 addRoundRect(2f, 7f, 22f, 20f, 2f, 2f, Path.Direction.CW)
                 moveTo(8f, 7f); lineTo(8f, 4f); lineTo(16f, 4f); lineTo(16f, 7f)
                 moveTo(2f, 12f); lineTo(22f, 12f)
                 moveTo(8f, 11f); lineTo(8f, 14f); moveTo(16f, 11f); lineTo(16f, 14f)
+            }
+            Kind.REMOTE -> {
+                addRoundRect(6f, 1.5f, 18f, 22.5f, 4f, 4f, Path.Direction.CW)
+                addCircle(12f, 8f, 3f, Path.Direction.CW)
+                moveTo(10f, 15f); lineTo(10f, 18f)
+                moveTo(14f, 15f); lineTo(14f, 18f)
             }
             Kind.CAMERA -> {
                 moveTo(2f, 9f); lineTo(2f, 6f); quadTo(2f, 3f, 5f, 3f); lineTo(9f, 3f)
@@ -114,9 +131,29 @@ class UiIcon(private val kind: Kind, color: Int) : Drawable() {
                 addCircle(10.5f, 10.5f, 6.5f, Path.Direction.CW)
                 moveTo(15.5f, 15.5f); lineTo(21f, 21f)
             }
-            Kind.DOWNLOAD -> {
+            Kind.COPY -> {
+                addRoundRect(8f, 8f, 21f, 21f, 2f, 2f, Path.Direction.CW)
+                moveTo(5f, 16f); lineTo(3f, 16f); lineTo(3f, 3f); lineTo(16f, 3f); lineTo(16f, 5f)
+            }
+            Kind.PLAY -> { moveTo(6f, 3f); lineTo(20f, 12f); lineTo(6f, 21f); close() }
+            Kind.STOP -> addRoundRect(4f, 4f, 20f, 20f, 3f, 3f, Path.Direction.CW)
+            Kind.DISABLE -> {
+                addCircle(12f, 12f, 9f, Path.Direction.CW)
+                moveTo(6f, 6f); lineTo(18f, 18f)
+            }
+            Kind.DELETE -> {
+                moveTo(3f, 6f); lineTo(21f, 6f)
+                moveTo(9f, 6f); lineTo(9f, 3f); lineTo(15f, 3f); lineTo(15f, 6f)
+                moveTo(5f, 6f); lineTo(6f, 21f); lineTo(18f, 21f); lineTo(19f, 6f)
+                moveTo(10f, 10f); lineTo(10f, 17f); moveTo(14f, 10f); lineTo(14f, 17f)
+            }
+            Kind.DOWNLOAD, Kind.UPLOAD -> {
                 moveTo(12f, 3f); lineTo(12f, 15f)
-                moveTo(7f, 10f); lineTo(12f, 15f); lineTo(17f, 10f)
+                if (kind == Kind.UPLOAD) {
+                    moveTo(7f, 8f); lineTo(12f, 3f); lineTo(17f, 8f)
+                } else {
+                    moveTo(7f, 10f); lineTo(12f, 15f); lineTo(17f, 10f)
+                }
                 moveTo(4f, 15f); lineTo(4f, 19f); quadTo(4f, 21f, 6f, 21f)
                 lineTo(18f, 21f); quadTo(20f, 21f, 20f, 19f); lineTo(20f, 15f)
             }

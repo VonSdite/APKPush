@@ -10,7 +10,6 @@ import dev.tvapkpush.core.*
 import dev.tvapkpush.data.ApkImporter
 import dev.tvapkpush.data.FileStamp
 import dev.tvapkpush.data.DeviceStore
-import dev.tvapkpush.data.IdentityStore
 import dev.tvapkpush.play.DownloadLibrary
 import java.util.UUID
 import java.util.concurrent.Executors
@@ -40,6 +39,9 @@ class PushController(context: Context, private val downloads: DownloadLibrary) {
     private var lastProgressTime = 0L
     private var lastStage = Stage.IDLE
     private var preparedFiles = emptyList<FileStamp?>()
+    internal var connection: DeviceConnection? = null
+        private set
+    internal var connectionChanged: (() -> Unit)? = null
     var listener: ((ScreenState) -> Unit)? = null
     var state = ScreenState()
         private set
@@ -51,26 +53,28 @@ class PushController(context: Context, private val downloads: DownloadLibrary) {
         runCatching { refreshDevices() }.onFailure { failure(it as Exception) }
     }
 
-    fun saveDevice(name: String, host: String, port: String, existingId: String? = null) = edit {
+    fun saveDevice(name: String, host: String, port: String, existingId: String? = null, connect: Boolean = false) = edit {
         val address = InputRules.host(host)
         val number = InputRules.port(port)
         if (existingId != null && store.pending(existingId).isNotEmpty()) throw PushFailure("PENDING_TASK", "请先连接此设备，处理待核对或清理的任务后再编辑")
         val duplicate = store.devices().firstOrNull { it.host == address && it.port == number && it.id != existingId }
         val device = TvDevice(existingId ?: duplicate?.id ?: UUID.randomUUID().toString(), name.trim().take(60).ifBlank { "Android 设备" }, address, number)
-        store.save(device)
-        state = state.copy(tvInfo = null, installed = null, decision = null, progress = Progress())
+        if (existingId != null && duplicate != null) throw PushFailure("DUPLICATE", "此地址和端口已保存")
+        store.save(device, selectDevice = connect || state.device == null)
         refreshDevices()
+        if (connect) connection?.connect()
     }
 
     fun select(id: String) = edit {
-        store.select(id)
-        state = state.copy(tvInfo = null, installed = null, decision = null, progress = Progress())
-        refreshDevices()
+        if (id != state.selectedId) {
+            store.select(id)
+            refreshDevices()
+        }
+        if (state.selectedId == id) connection?.connect()
     }
 
     fun deleteDevice(id: String) = edit {
         store.delete(id)
-        state = state.copy(tvInfo = null, installed = null, decision = null, progress = Progress())
         refreshDevices()
     }
 
@@ -133,7 +137,7 @@ class PushController(context: Context, private val downloads: DownloadLibrary) {
         if (apk?.libraryId != null && apk.libraryId != keepLibraryId) downloads.release(apk.libraryId)
     }
 
-    fun connect() = withDevice { device, _, session, info ->
+    fun checkPending() = withDevice { device, _, session, info ->
         installer.recover(device, info, TvRemote(session)) ?: Outcome(Progress(Stage.IDLE,
             "${device.name} 可连接 · ${info.model} · API ${info.sdk}\n调试授权有效"))
     }
@@ -177,47 +181,52 @@ class PushController(context: Context, private val downloads: DownloadLibrary) {
     }
 
     private fun withDevice(operation: (TvDevice, JobControl, AdbSession, TvInfo) -> Outcome) {
-        val device = state.device ?: return
-        start(Progress(Stage.CONNECTING, "正在连接 ${device.name} · ${device.address}")) { control ->
-            control.check()
-            val session = AdbSession(IdentityStore())
-            control.attach(session)
-            session.use {
-                try {
-                    session.connect(device.host, device.port) { updateProgress(Progress(Stage.AUTHORIZING, "请在设备上允许 APKPush 的调试授权，可选择始终允许")) }
-                    control.check()
-                    updateProgress(Progress(Stage.CHECKING, "正在读取设备系统与存储信息"))
-                    val info = TvRemote(session).info()
-                    main.post { state = state.copy(tvInfo = info) }
-                    control.check()
-                    operation(device, control, session, info)
-                } finally {
-                    control.detach(session)
-                }
+        val link = connection ?: return
+        if (state.busy || link.busy) return
+        val checking = Progress(Stage.CHECKING, "正在读取设备系统与存储信息")
+        val control = begin(if (link.connected) checking else Progress(Stage.CONNECTING, "正在连接 ${link.device.name}"))
+        link.execute(checking.message, control, progress = { message ->
+            when (link.phase) {
+                ConnectionPhase.AUTHORIZING -> showProgress(Progress(Stage.AUTHORIZING, message))
+                ConnectionPhase.CONNECTED -> showProgress(checking)
+                else -> Unit
             }
-        }
+        }, task = { session, token ->
+            val info = TvRemote(session).info()
+            main.post { if (job === token && !token.cancelled) state = state.copy(tvInfo = info) }
+            token.check()
+            operation(link.device, token, session, info)
+        }) { finish(control, it) }
     }
 
     private fun start(initial: Progress, action: (JobControl) -> Outcome) {
         if (state.busy) return
+        val control = begin(initial)
+        worker.execute {
+            val result = runCatching { action(control) }
+            main.post { finish(control, result) }
+        }
+    }
+
+    private fun begin(initial: Progress): JobControl {
         val control = JobControl()
         job = control
         state = state.copy(busy = true, progress = initial, installed = null, decision = null)
         emit()
-        worker.execute {
-            val outcome = try {
-                action(control)
-            } catch (error: Exception) {
-                if (!control.cancelled) Log.w("APKPush", "Task failed: stage=${state.progress.stage}, type=${error.javaClass.simpleName}")
-                Outcome(Progress(if (control.cancelled) Stage.CANCELLED else Stage.FAILED, Installer.errorMessage(error, control.cancelled)))
-            }
-            main.post {
-                job = null
-                state = state.copy(busy = false, progress = outcome.progress, installed = outcome.installed, decision = outcome.decision)
-                runCatching { refreshDevices() }.onFailure { failure(it as Exception) }
-                emit()
-            }
+        return control
+    }
+
+    private fun finish(control: JobControl, result: Result<Outcome>) {
+        if (job !== control) return
+        val outcome = result.getOrElse { error ->
+            if (error !is Exception) throw error
+            if (!control.cancelled) Log.w("APKPush", "Task failed: stage=${state.progress.stage}, type=${error.javaClass.simpleName}")
+            Outcome(Progress(if (control.cancelled) Stage.CANCELLED else Stage.FAILED, Installer.errorMessage(error, control.cancelled)))
         }
+        job = null
+        state = state.copy(busy = false, progress = outcome.progress, installed = outcome.installed, decision = outcome.decision)
+        runCatching { refreshDevices() }.onFailure { failure(it as Exception) }
+        emit()
     }
 
     private fun updateProgress(progress: Progress) {
@@ -225,10 +234,13 @@ class PushController(context: Context, private val downloads: DownloadLibrary) {
         if (progress.stage == lastStage && now - lastProgressTime < 100_000_000 && progress.bytes != progress.total) return
         lastStage = progress.stage
         lastProgressTime = now
-        main.post {
-            state = state.copy(progress = progress)
-            emit()
-        }
+        main.post { showProgress(progress) }
+    }
+
+    private fun showProgress(progress: Progress) {
+        if (job?.cancelled != false || state.progress == progress) return
+        state = state.copy(progress = progress)
+        emit()
     }
 
     private fun edit(operation: () -> Unit) {
@@ -241,6 +253,13 @@ class PushController(context: Context, private val downloads: DownloadLibrary) {
         val devices = store.devices()
         val selected = store.selectedId().takeIf { id -> devices.any { it.id == id } } ?: devices.firstOrNull()?.id.orEmpty()
         state = state.copy(devices = devices, selectedId = selected, hasPending = store.pending(selected).isNotEmpty())
+        val target = state.device
+        if (connection?.device != target) {
+            val previous = connection
+            connection = target?.let { DeviceConnection(it) { connectionChanged?.invoke() } }
+            state = state.copy(tvInfo = null, installed = null, decision = null, progress = Progress())
+            previous?.close()
+        }
     }
 
     private fun failure(error: Exception) {

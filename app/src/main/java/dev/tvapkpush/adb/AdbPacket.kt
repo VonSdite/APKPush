@@ -8,13 +8,18 @@ import java.nio.ByteBuffer
 import java.nio.ByteOrder
 
 data class AdbPacket(val command: String, val arg0: Int, val arg1: Int, val data: ByteArray = byteArrayOf()) {
-    fun write(output: OutputStream) {
+    fun write(output: OutputStream) = write(output, 0, data.size)
+
+    internal fun write(output: OutputStream, offset: Int, length: Int) {
+        require(offset >= 0 && length in 0..data.size - offset) { "Invalid ADB payload range" }
         val commandValue = commandValue(command)
+        var checksum = 0
+        for (index in offset until offset + length) checksum += data[index].toInt() and 255
         val header = ByteBuffer.allocate(24).order(ByteOrder.LITTLE_ENDIAN)
-            .putInt(commandValue).putInt(arg0).putInt(arg1).putInt(data.size)
-            .putInt(data.sumOf { it.toInt() and 255 }).putInt(commandValue.inv()).array()
+            .putInt(commandValue).putInt(arg0).putInt(arg1).putInt(length)
+            .putInt(checksum).putInt(commandValue.inv()).array()
         output.write(header)
-        output.write(data)
+        output.write(data, offset, length)
         output.flush()
     }
 

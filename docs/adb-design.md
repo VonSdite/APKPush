@@ -11,9 +11,10 @@
 | PushController | 单任务执行、工作线程、状态通知、取消和页面生命周期 |
 | IdentityStore | Android Keystore 中的 RSA-2048 身份与 ADB 签名 |
 | AdbSession | TCP、AUTH、ADB 流、sync v1、shell v2 与旧版 shell |
-| ToolboxPage / ToolConnection | 当前目标、前台连接、串行执行、授权提示及取消 |
-| ToolFiles / ToolStorage / RemoteFiles | PNG 截图、共享目录浏览、双向传输和 MediaStore 写入 |
-| TaskBrowser / DeviceTools | 当前用户应用、进程查询和应用操作 |
+| DeviceConnection | 当前目标的 ADB 会话、授权、串行执行、空闲检测和重连 |
+| DeviceCard / DevicePicker / ToolboxPage | 连接状态、设备选择、可达性筛选及工具入口 |
+| ToolFiles / ToolUpload / ToolStorage / RemoteFiles | PNG 截图、共享目录浏览、批量上传、文件下载和 MediaStore 写入 |
+| TaskBrowser / DeviceTools / AppProtection | 当前用户应用、进程查询、应用操作与禁用风险检查 |
 | CommandConsole / ManualCommand / LogViewer | 单行输入解析、命令历史、退出码、日志接收与筛选 |
 | LocalDevice / LocalInstaller | 本机安装条件检查、文件读取与系统安装会话 |
 | ApkImporter / DirectApkSource | 读取授权 URI、只读句柄生命周期、兼容缓存、包信息与 ABI 解析 |
@@ -53,9 +54,13 @@ ADB 使用 Kotlin 标准库和 Android / Java 公开 API，实现范围为传统
 
 探测只发送 CNXN，验证 AUTH、CNXN 或 STLS 响应，不签名、不发送公钥、不打开远端服务。服务广播地址须匹配当前局域网的直连路由，普通开放端口不直接视为 ADB。关闭面板后停止广播发现、线程与 socket，已排队的回调不再更新界面。重新搜索创建独立会话。
 
-已保存设备按地址和端口汇总各网络的探测结果。传统 ADB 握手成功显示“ADB 可达”，TLS 响应显示“需配对”。全部适用网络都完成探测且没有响应时显示“未响应”，搜索截止时仍在等待的地址显示“未确认”。面板使用可复用的列表行，筛选不改变保存顺序。
+设备列表打开时按已保存地址和端口检测可达性，每 10 秒复查已保存和本轮扫描发现的未连接设备，跳过配对服务和当前会话。单轮检查最长 6 秒，刷新时保留上一轮结果。只有点击“扫描设备”才会搜索子网和 mDNS 服务。关闭列表时结束两类检测。传统 ADB 握手成功显示“ADB 可达”，TLS 响应显示“需配对”。全部适用网络都完成探测且没有响应时显示“未响应”，搜索截止时仍在等待的地址显示“未确认”。当前目标优先显示，同一地址和端口只展示一次。
 
-工具箱通过独立的 AdbSession 连接用户选中的设备，各工具顺序复用连接。切换标签、切换目标、离开前台、停止等待或通信错误会关闭会话。手动命令各自打开一个 Shell 流，最长等待 30 秒。单行 UTF-8 输入最多 3900 字节。最近 20 条命令存于当前目标的页面内存，命令和输出不写入应用日志或持久存储。
+`PushController` 持有当前目标的 `DeviceConnection`。推送、安装结果核对和工具箱串行复用同一条 `AdbSession`。每次安装前重新读取设备信息。普通命令失败保留有效连接。切换目标会关闭旧会话，过期任务的回调由任务标识隔离。
+
+前台空闲 15 秒后通过同一会话执行 Shell 空操作，超时 5 秒。意外断开后等待 2 秒并尝试重连一次，需重新授权时等待用户手动连接。重连只恢复会话，不重发工具操作和安装任务。切换标签时保留连接，进入后台停止检测，空闲连接最多保留 30 秒。返回前台时检查保留的连接。
+
+手动命令各自打开一个 Shell 流，最长等待 30 秒。单行 UTF-8 输入最多 3900 字节。最近 20 条命令存于当前目标的页面内存，命令和输出不写入应用日志或持久存储。
 
 工具箱通过 `exec:screencap -p` 接收最多 32 MiB 的 PNG 并缩放预览，用户确认后保存原始数据。文件工具使用 ADB sync v1 的 LIST、RECV 和 SEND，忽略链接及非法路径分量。接收文件按目录返回的长度核对，完成后发布 MediaStore 条目。应用操作前核对目标的当前用户，重启应用先解析启动入口。实时日志通过独立的 `exec:logcat` 流读取并保留最近 32768 个字符。
 
